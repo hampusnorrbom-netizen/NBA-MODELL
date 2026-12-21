@@ -13,6 +13,7 @@ from .config import ALL_MARKETS, DEFAULT_SIMULATIONS, MARKET_COMPONENTS, normali
 from .features import (
     build_player_history_summary,
     compute_defense_vs_position,
+    compute_player_h2h_factors,
     compute_team_context,
     estimate_league_rate_correlation,
 )
@@ -125,6 +126,10 @@ def simulate_player_game(
     injury_adjustment: InjuryAdjustment | None = None,
     game_total: float | None = None,
     team_spread: float | None = None,
+    h2h_factors: dict | None = None,
+    opp_def_mult: float = 1.0,
+    opp_def_notes: list[str] | None = None,
+    gtd_notes: list[str] | None = None,
 ) -> ProjectionResult:
     """Projicerar och simulerar korrelerade matchutfall med alla nyckelfaktorer."""
     rng = np.random.default_rng(seed)
@@ -164,12 +169,14 @@ def simulate_player_game(
     dvp_reb_raw = _dvp("dvp_reb_factor", overall_reb)
     dvp_ast_raw = _dvp("dvp_ast_factor", overall_ast)
 
-    # Blanda positionsspecifikt försvar (DvP) med lagets totala försvar
+    # Blanda positionsspecifikt försvar (DvP) med lagets totala försvar + motståndarens skadejusterade DefRtg
     has_dvp = dvp_context is not None and not dvp_context.empty and (opp, pg) in dvp_context.index
     w_dvp = 0.55 if has_dvp else 0.0
-    def_pts = 1.0 + 0.70 * ((w_dvp * dvp_pts_raw + (1.0 - w_dvp) * overall_pts) - 1.0)
+    def_pts = (1.0 + 0.70 * ((w_dvp * dvp_pts_raw + (1.0 - w_dvp) * overall_pts) - 1.0)) * float(opp_def_mult)
     def_reb = 1.0 + 0.65 * ((w_dvp * dvp_reb_raw + (1.0 - w_dvp) * overall_reb) - 1.0)
-    def_ast = 1.0 + 0.65 * ((w_dvp * dvp_ast_raw + (1.0 - w_dvp) * overall_ast) - 1.0)
+    def_ast = (1.0 + 0.65 * ((w_dvp * dvp_ast_raw + (1.0 - w_dvp) * overall_ast) - 1.0)) * (
+        1.0 + 0.6 * (float(opp_def_mult) - 1.0)
+    )
 
     # Vegas implied team total (från Unibets O/U + handicap) — ankare för matchbilden!
     implied_team_pts: float | None = None
@@ -191,41 +198,58 @@ def simulate_player_game(
     inj_ast = injury_adjustment.ast_mult if injury_adjustment else 1.0
     inj_notes = list(injury_adjustment.notes) if injury_adjustment else []
 
-    # Blowout-risk från lagets spread: stor favorit/underdog -> färre 4Q-minuter för starters
+    # Blowout-risk från lagets spread (balanserad: bara tydliga blowouts >= 11.0 p)
     blowout_min_adj = 0.0
     blowout_std_bump = 0.0
     if team_spread is not None and np.isfinite(team_spread):
         abs_sp = abs(float(team_spread))
-        if abs_sp >= 9.0:
-            excess = abs_sp - 8.0
+        if abs_sp >= 11.0:
+            excess = abs_sp - 10.0
             if is_starter:
-                blowout_min_adj = -float(np.clip(0.22 * excess, 0.0, 3.5))
-                blowout_std_bump = float(np.clip(0.18 * excess, 0.0, 1.8))
+                blowout_min_adj = -float(np.clip(0.16 * excess, 0.0, 2.5))
+                blowout_std_bump = float(np.clip(0.15 * excess, 0.0, 1.5))
                 factor_notes.append(f"Blowout {team_spread:+.1f} ({blowout_min_adj:+.1f}m)")
             else:
-                blowout_min_adj = float(np.clip(0.12 * excess, 0.0, 1.8))
+                blowout_min_adj = float(np.clip(0.10 * excess, 0.0, 1.4))
 
-    # Schema / trötthet
+    # Schema / trötthet (mjukare & mer realistiska B2B-avdrag)
     schedule_min_adj = 0.0
     fatigue_eff = 1.0
     if summary["is_b2b"]:
-        schedule_min_adj -= 1.0
-        fatigue_eff *= 0.985
-        factor_notes.append("B2B")
-    elif is_3_in_4:
         schedule_min_adj -= 0.5
         fatigue_eff *= 0.992
+        factor_notes.append("B2B")
+    elif is_3_in_4:
+        schedule_min_adj -= 0.3
+        fatigue_eff *= 0.996
         factor_notes.append("3-på-4")
     elif rest_days >= 3:
         schedule_min_adj += 0.4
         factor_notes.append(f"Vila {rest_days}d")
 
+    # Direkt usage-trend (L5 vs säsongsbas)
+    usg_trend = float(summary.get("usg_trend_factor", 1.0))
+    if abs(usg_trend - 1.0) >= 0.025:
+        factor_notes.append(f"USG {(usg_trend - 1.0) * 100:+.0f}%")
+
+    # Försiktigt krympt H2H-matchup
+    h2h_pts = float(h2h_factors.get("pts", 1.0)) if h2h_factors else 1.0
+    h2h_reb = float(h2h_factors.get("reb", 1.0)) if h2h_factors else 1.0
+    h2h_ast = float(h2h_factors.get("ast", 1.0)) if h2h_factors else 1.0
+    h2h_n = int(h2h_factors.get("n_games", 0)) if h2h_factors else 0
+    if h2h_n >= 3 and max(abs(h2h_pts - 1.0), abs(h2h_reb - 1.0), abs(h2h_ast - 1.0)) >= 0.02:
+        factor_notes.append(f"H2H n={h2h_n} ({(h2h_pts - 1.0) * 100:+.0f}%P)")
+
     if abs(pace_factor - 1.0) >= 0.02:
         factor_notes.append(f"Pace {(pace_factor - 1.0) * 100:+.1f}%")
     if has_dvp and abs(dvp_pts_raw - 1.0) >= 0.03:
         factor_notes.append(f"DvP {pg} {(dvp_pts_raw - 1.0) * 100:+.0f}%")
+    if opp_def_notes:
+        factor_notes.extend(opp_def_notes[:2])
     if inj_notes:
         factor_notes.append(f"Skade-bump {inj_min:+.1f}m")
+    if gtd_notes:
+        factor_notes.extend(gtd_notes[:2])
 
     # Steg 1: Minutprojektion
     if minutes_override is not None:
@@ -235,7 +259,7 @@ def simulate_player_game(
         min_proj = float(np.clip(summary["min_proj_base"] + schedule_min_adj + blowout_min_adj + inj_min, 8.0, 42.0))
         min_std = float(np.clip(summary["min_std"] + blowout_std_bump, 2.2, 9.5))
 
-    # Steg 2: Justerade per-minut-rates (blanda Vegas implied total med pace/DvP!)
+    # Steg 2: Justerade per-minut-rates (blanda Vegas implied total, pace/DvP, DefRtg on/off, USG-trend & H2H!)
     if implied_team_pts is not None:
         pts_env = 0.45 * vegas_factor + 0.55 * (pace_factor * def_pts)
         ast_env = 0.35 * vegas_factor + 0.65 * (pace_factor * def_ast)
@@ -245,9 +269,18 @@ def simulate_player_game(
         ast_env = pace_factor * def_ast
         reb_env = pace_factor * def_reb
 
-    pts_pm = summary["pts_pm"] * pts_env * home_pts_ast * usage_bump * inj_pts * fatigue_eff
-    reb_pm = summary["reb_pm"] * reb_env * home_reb * (1.0 + 0.4 * (usage_bump - 1.0)) * inj_reb
-    ast_pm = summary["ast_pm"] * ast_env * home_pts_ast * (1.0 + 0.6 * (usage_bump - 1.0)) * inj_ast * fatigue_eff
+    pts_pm = summary["pts_pm"] * pts_env * home_pts_ast * usage_bump * inj_pts * fatigue_eff * usg_trend * h2h_pts
+    reb_pm = summary["reb_pm"] * reb_env * home_reb * (1.0 + 0.4 * (usage_bump - 1.0)) * inj_reb * h2h_reb
+    ast_pm = (
+        summary["ast_pm"]
+        * ast_env
+        * home_pts_ast
+        * (1.0 + 0.6 * (usage_bump - 1.0))
+        * inj_ast
+        * fatigue_eff
+        * (1.0 + 0.5 * (usg_trend - 1.0))
+        * h2h_ast
+    )
 
     # Blanda spelarens och ligans korrelationsmatris
     if summary.get("player_corr") is not None:
@@ -365,6 +398,7 @@ def project_player(
     dvp = dvp_context
     if dvp is None and pos_map:
         dvp = compute_defense_vs_position(logs, pos_map=pos_map, as_of_date=gdate)
+    h2h = compute_player_h2h_factors(player_df, opp_abbr=opp_abbr, game_date=gdate)
 
     return simulate_player_game(
         summary=summary,
@@ -380,4 +414,5 @@ def project_player(
         pos_group=pg,
         dvp_context=dvp,
         injury_adjustment=injury_adjustment,
+        h2h_factors=h2h,
     )

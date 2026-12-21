@@ -258,9 +258,14 @@ def build_player_history_summary(
     # Usage-proxy (skott + 0.44*straffkast + turnovers per minut) & effektivitetsregression
     usage_events = fga + 0.44 * fta + tov
     shot_attempts = fga + 0.44 * fta
-    usg_pm_recent = _ewma_last(usage_events / mins, halflife=6.0)
+    usg_pm_recent = _ewma_last(usage_events / mins, halflife=5.0)
     usg_pm_base = float(usage_events.sum() / max(1.0, mins.sum()))
     usg_pm = 0.55 * usg_pm_recent + 0.45 * usg_pm_base
+    # Lag-relativ / formmässig USG-trend (L5 vs bas, krympt och klampad så den fångar verklig rollförskjutning)
+    usg_pm_l5 = float(usage_events[-5:].sum() / max(1.0, mins[-5:].sum()))
+    usg_ratio_raw = usg_pm_l5 / max(0.05, usg_pm_base)
+    w_usg = float(min(0.40, n / (n + 14.0) * 0.45))
+    usg_trend_factor = float(np.clip(1.0 + w_usg * (usg_ratio_raw - 1.0), 0.94, 1.07))
 
     # Regressa het/kall skytteform mot spelarens normala TS-effektivitet (poäng per avslut)
     pts_per_tsa_base = float(pts.sum() / max(1.0, shot_attempts.sum()))
@@ -333,6 +338,7 @@ def build_player_history_summary(
         "reb_pm": reb_pm,
         "ast_pm": ast_pm,
         "usg_pm": float(usg_pm),
+        "usg_trend_factor": float(round(usg_trend_factor, 3)),
         "pts_per_tsa": float(pts_per_tsa_base),
         "shooting_luck_factor": float(round(shooting_luck_factor, 3)),
         "pts_fano": pts_fano,
@@ -377,3 +383,42 @@ def detect_projected_starters(game_logs: pd.DataFrame, as_of_date: pd.Timestamp 
         top5 = grp.sort_values("avg_min", ascending=False).head(5)
         starters.update(int(pid) for pid in top5.index)
     return starters
+
+
+def compute_player_h2h_factors(
+    player_history: pd.DataFrame,
+    opp_abbr: str,
+    game_date: pd.Timestamp,
+    min_games: int = 3,
+) -> dict:
+    """Beräknar försiktigt krympta H2H-faktorer för en spelare mot opp_abbr (strikt före game_date).
+
+    Returnerar dict med pts/reb/ast-multiplikatorer (1.0 = neutralt) samt n_games.
+    """
+    neutral = {"n_games": 0, "pts": 1.0, "reb": 1.0, "ast": 1.0}
+    if player_history.empty or not opp_abbr:
+        return neutral
+    hist = player_history[
+        (player_history["game_date"] < pd.Timestamp(game_date)) & (player_history["min"] >= 8.0)
+    ]
+    if len(hist) < 8:
+        return neutral
+    h2h = hist[hist["opp_abbr"] == opp_abbr.strip().upper()]
+    n = len(h2h)
+    if n < min_games:
+        return {"n_games": int(n), "pts": 1.0, "reb": 1.0, "ast": 1.0}
+
+    # Krymp hårt mot 1.0 så få matcher aldrig styr över hela projektionen
+    w = float(n / (n + 14.0))
+    total_min = float(hist["min"].sum())
+    h2h_min = float(h2h["min"].sum())
+    out: dict = {"n_games": int(n)}
+    for stat in ("pts", "reb", "ast"):
+        base_pm = float(hist[stat].sum() / max(1.0, total_min))
+        h2h_pm = float(h2h[stat].sum() / max(1.0, h2h_min))
+        if base_pm <= 0.02:
+            out[stat] = 1.0
+        else:
+            raw_ratio = h2h_pm / base_pm
+            out[stat] = float(np.clip(1.0 + w * (raw_ratio - 1.0), 0.92, 1.09))
+    return out

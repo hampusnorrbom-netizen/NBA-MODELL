@@ -159,6 +159,100 @@ def group_out_players_by_team(injuries: list[InjuryEntry], include_dtd: bool = F
     return grouped
 
 
+def group_dtd_players_by_team(injuries: list[InjuryEntry]) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {}
+    for inj in injuries:
+        if not inj.team_abbr:
+            continue
+        if inj.status.strip().lower() in ("day-to-day", "questionable", "doubtful"):
+            grouped.setdefault(inj.team_abbr, []).append(inj.player_name)
+    return grouped
+
+
+def estimate_opponent_def_adjustment(
+    game_logs: pd.DataFrame,
+    opp_abbr: str,
+    opp_out_players: list[str],
+    as_of_date: str | pd.Timestamp | None = None,
+) -> tuple[float, list[str]]:
+    """Beräknar skadejustering av motståndarlagets Defensive Rating (on/off för frånvarande starters).
+
+    Returnerar (def_pts_multiplier, notes). >1.0 betyder sämre försvar (mer poäng insläppta).
+    """
+    if game_logs.empty or not opp_abbr or not opp_out_players:
+        return 1.0, []
+
+    df = game_logs if pd.api.types.is_datetime64_any_dtype(game_logs["game_date"]) else game_logs.copy()
+    if not pd.api.types.is_datetime64_any_dtype(df["game_date"]):
+        df["game_date"] = pd.to_datetime(df["game_date"])
+    if as_of_date is not None:
+        df = df[df["game_date"] < pd.Timestamp(as_of_date)]
+
+    opp = opp_abbr.strip().upper()
+    opp_games_rows = df[df["team_abbr"] == opp]
+    if opp_games_rows.empty:
+        return 1.0, []
+
+    max_date = df["game_date"].max()
+    recent_cutoff = max_date - pd.Timedelta(days=120)
+    opp_recent = opp_games_rows[opp_games_rows["game_date"] >= recent_cutoff]
+    if opp_recent.empty:
+        return 1.0, []
+
+    # Bara färska frånvaron (spelat i någon av lagets senaste 5 matcher) justerar defensiv rating!
+    recent_5_gids = set(
+        opp_recent[["game_id", "game_date"]].drop_duplicates().sort_values("game_date").tail(5)["game_id"]
+    )
+    all_opp_gids = set(opp_recent["game_id"].unique())
+    if len(all_opp_gids) < 6:
+        return 1.0, []
+
+    # Räkna poäng som motståndarlaget (opp) släppt till per match
+    allowed_by_game = (
+        df[(df["opp_abbr"] == opp) & (df["game_id"].isin(all_opp_gids))]
+        .groupby("game_id")["pts"]
+        .sum()
+    )
+    if len(allowed_by_game) < 6:
+        return 1.0, []
+
+    opp_norm = opp_recent["player_name"].map(normalize_player_name)
+    total_delta = 0.0
+    notes: list[str] = []
+
+    for mate_raw in opp_out_players:
+        m_norm = normalize_player_name(mate_raw)
+        if not m_norm:
+            continue
+        m_df = opp_recent[(opp_norm == m_norm) & (opp_recent["min"] >= 6.0)]
+        if len(m_df) < 3:
+            continue
+        recent_played = len(set(m_df["game_id"]) & recent_5_gids)
+        if recent_played == 0:
+            continue
+        avg_min = float(m_df["min"].mean())
+        if avg_min < 20.0:
+            continue
+        freshness = float(recent_played / max(1, len(recent_5_gids)))
+
+        mate_gids = set(m_df["game_id"])
+        with_pts = allowed_by_game[allowed_by_game.index.isin(mate_gids)]
+        without_pts = allowed_by_game[~allowed_by_game.index.isin(mate_gids)]
+
+        # On/off defensiv skillnad (släpper laget in fler poäng utan spelaren?)
+        if len(with_pts) >= 4 and len(without_pts) >= 3:
+            raw_diff = (float(without_pts.mean()) / max(90.0, float(with_pts.mean()))) - 1.0
+            w = float(min(0.45, len(without_pts) / (len(without_pts) + 8.0)))
+            delta = float(np.clip(raw_diff * w, -0.04, 0.05)) * freshness
+            if abs(delta) >= 0.008:
+                total_delta += delta
+                name_disp = str(m_df["player_name"].iloc[-1])
+                notes.append(f"Motst. DefRtg {delta * 100:+.1f}% ({name_disp} OUT)")
+
+    mult = float(np.clip(1.0 + total_delta, 0.94, 1.08))
+    return mult, notes
+
+
 def estimate_absence_adjustment(
     game_logs: pd.DataFrame,
     player_name: str,

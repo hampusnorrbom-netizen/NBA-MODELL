@@ -49,6 +49,7 @@ from .live_context import (
     estimate_absence_adjustment,
     fetch_injury_report,
     fetch_todays_games,
+    group_dtd_players_by_team,
     group_out_players_by_team,
 )
 from .model import project_player
@@ -465,6 +466,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             save_odds_snapshots(odds_df_to_snapshots(odds_df, source=req.source), db_path=db_path)
 
         out_by_team: dict[str, list[str]] | None = None
+        dtd_by_team: dict[str, list[str]] | None = None
         if req.with_injuries:
             try:
                 cached_inj = _cache_get("injuries_raw", max_age_s=180.0)
@@ -472,7 +474,9 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
                     cached_inj = fetch_injury_report()
                     _cache_set("injuries_raw", cached_inj)
                 out_by_team = group_out_players_by_team(cached_inj)
+                dtd_by_team = group_dtd_players_by_team(cached_inj)
                 meta["injuries_loaded"] = sum(len(v) for v in out_by_team.values())
+                meta["dtd_loaded"] = sum(len(v) for v in dtd_by_team.values())
             except Exception:
                 meta["injuries_loaded"] = 0
 
@@ -488,6 +492,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             n_sims=req.n_sims,
             pos_map=pos_map,
             out_by_team=out_by_team,
+            dtd_by_team=dtd_by_team,
             shrink_to_market=req.quality_mode,
             max_per_player=req.max_per_player if req.quality_mode else None,
             min_games_filter=6 if req.quality_mode else 0,

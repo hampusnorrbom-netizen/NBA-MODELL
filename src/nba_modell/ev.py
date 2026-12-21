@@ -21,11 +21,12 @@ from .config import (
 from .features import (
     build_player_history_summary,
     compute_defense_vs_position,
+    compute_player_h2h_factors,
     compute_team_context,
     detect_projected_starters,
     estimate_league_rate_correlation,
 )
-from .live_context import estimate_absence_adjustment
+from .live_context import estimate_absence_adjustment, estimate_opponent_def_adjustment
 from .model import simulate_player_game
 
 
@@ -190,6 +191,7 @@ def scan_for_value(
     seed: int = 42,
     pos_map: dict[int, str] | None = None,
     out_by_team: dict[str, list[str]] | None = None,
+    dtd_by_team: dict[str, list[str]] | None = None,
     shrink_to_market: bool = False,
     max_per_player: int | None = None,
     min_games_filter: int = 0,
@@ -222,6 +224,7 @@ def scan_for_value(
 
     warnings: list[str] = []
     projection_cache: dict[tuple[str, str, int, float | None, float], tuple[object | None, dict | None]] = {}
+    opp_def_cache: dict[str, tuple[float, list[str]]] = {}
     results: list[ValueBet] = []
 
     group_cols = ["player_name", "market", "line"]
@@ -262,8 +265,8 @@ def scan_for_value(
                 summary = build_player_history_summary(player_df, game_date=gdate, starter_ids=starter_ids)
                 if summary is not None:
                     inj_adj = None
+                    p_team = latest_team_norm.get(p_key, "")
                     if out_by_team:
-                        p_team = latest_team_norm.get(p_key, "")
                         absent = out_by_team.get(p_team, [])
                         if absent:
                             team_only = logs[logs["team_abbr"] == p_team]
@@ -274,6 +277,29 @@ def scan_for_value(
                                 absent_teammates=absent,
                                 as_of_date=gdate,
                             )
+                    # Motståndarens skadejusterade Defensive Rating (on/off för motståndarens starters)
+                    opp_def_mult, opp_def_notes = 1.0, []
+                    if out_by_team and opp_abbr in out_by_team:
+                        if opp_abbr not in opp_def_cache:
+                            opp_def_cache[opp_abbr] = estimate_opponent_def_adjustment(
+                                game_logs=logs,
+                                opp_abbr=opp_abbr,
+                                opp_out_players=out_by_team[opp_abbr],
+                                as_of_date=gdate,
+                            )
+                        opp_def_mult, opp_def_notes = opp_def_cache[opp_abbr]
+
+                    # GTD / Day-To-Day-flaggor (spelaren själv eller lagkamrater)
+                    gtd_notes: list[str] = []
+                    if dtd_by_team and p_team in dtd_by_team:
+                        self_norm = normalize_player_name(summary["player_name"])
+                        for dtd_name in dtd_by_team[p_team]:
+                            if normalize_player_name(dtd_name) == self_norm:
+                                gtd_notes.insert(0, "⚠ Själv GTD")
+                            else:
+                                gtd_notes.append(f"GTD: {dtd_name}")
+
+                    h2h_factors = compute_player_h2h_factors(player_df, opp_abbr=opp_abbr, game_date=gdate)
                     pg = pos_map.get(summary["player_id"], "F") if pos_map else "F"
                     proj = simulate_player_game(
                         summary=summary,
@@ -291,6 +317,10 @@ def scan_for_value(
                         injury_adjustment=inj_adj,
                         game_total=game_total,
                         team_spread=team_spread,
+                        h2h_factors=h2h_factors,
+                        opp_def_mult=opp_def_mult,
+                        opp_def_notes=opp_def_notes,
+                        gtd_notes=gtd_notes,
                     )
             projection_cache[cache_key] = (proj, summary)
 
