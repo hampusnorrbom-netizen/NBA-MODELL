@@ -271,14 +271,18 @@
       </div>
 
       <div class="card">
-        <h2>Loggade spel, ROI & CLV</h2>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+          <h2 style="margin:0;">Loggade spel, ROI &amp; CLV (rättas automatiskt!)</h2>
+          <button class="primary sm" id="btnAutoSettle" onclick="runAutoSettle()">Kolla stats &amp; rätta nu</button>
+        </div>
+        <div class="note" id="autoSettleNote" style="margin-bottom:10px;">Avslutade matcher hämtas automatiskt från ESPN:s boxscore och rättas när du öppnar fliken (DNP = void).</div>
         <div class="grid-4" id="betSummaryKpis" style="margin-bottom:14px;"></div>
         <div style="overflow-x:auto;">
           <table>
             <thead>
               <tr>
                 <th>ID</th><th>Datum</th><th>Spelare</th><th>Marknad</th><th>Spel</th><th>Bolag</th>
-                <th class="num">Odds</th><th class="num">Stäng.</th><th class="num">Insats</th><th>Utfall</th><th class="num">V/F</th><th>Rätta</th>
+                <th class="num">Odds</th><th class="num">Faktisk</th><th class="num">Insats</th><th>Utfall</th><th class="num">V/F</th><th>Åtgärd</th>
               </tr>
             </thead>
             <tbody id="trackedBody"><tr><td colspan="12" class="note">Laddar...</td></tr></tbody>
@@ -560,17 +564,57 @@
         <div class="kpi"><div class="lbl">Omsatt</div><div class="val">${s.staked} kr</div></div>
         <div class="kpi"><div class="lbl">Resultat (ROI)</div><div class="val">${s.profit >= 0 ? "+" : ""}${s.profit} kr (${s.roi}%)</div></div>
         <div class="kpi"><div class="lbl">Snitt CLV</div><div class="val">${s.clv !== null ? (s.clv >= 0 ? "+" : "") + s.clv + "%" : "-"}</div></div>`;
+      if (d.auto_settle && (d.auto_settle.settled > 0 || d.auto_settle.voided > 0)) {
+        document.getElementById("autoSettleNote").textContent =
+          `Automatisk rättning klar: ${d.auto_settle.settled} rättade, ${d.auto_settle.voided} void (DNP), ${d.auto_settle.still_pending} väntar.`;
+      }
       const body = document.getElementById("trackedBody");
       if (!d.bets.length) { body.innerHTML = `<tr><td colspan="12" class="note">Inga loggade spel ännu.</td></tr>`; return; }
-      body.innerHTML = d.bets.map(b => `
+      body.innerHTML = d.bets.map(b => {
+        const resCls = b.result === "win" ? "ev" : (b.result === "loss" ? "out" : (b.result === "void" ? "dtd" : "info"));
+        return `
         <tr>
           <td>${b.id}</td><td>${b.game_date}</td><td>${b.player_name}</td><td>${b.market}</td>
           <td>${b.side} ${b.line}</td><td>${b.bookmaker}</td>
-          <td class="num">${b.odds.toFixed(2)}</td><td class="num">${b.closing_odds ? b.closing_odds.toFixed(2) : "-"}</td>
-          <td class="num">${b.stake} kr</td><td>${b.result.toUpperCase()}</td>
+          <td class="num">${b.odds.toFixed(2)}</td>
+          <td class="num">${b.actual_stat !== null ? b.actual_stat : "-"}</td>
+          <td class="num">${b.stake} kr</td>
+          <td><span class="pill ${resCls}">${b.result.toUpperCase()}</span></td>
           <td class="num">${b.profit !== null ? (b.profit >= 0 ? "+" : "") + b.profit : "-"}</td>
-          <td>${b.result === "pending" ? `<button class="sm" onclick="settlePrompt(${b.id})">Rätta</button>` : "-"}</td>
-        </tr>`).join("");
+          <td style="white-space:nowrap;">
+            ${b.result === "pending" ? `<button class="sm" onclick="settlePrompt(${b.id})">Rätta</button> ` : ""}
+            <button class="sm" style="border-color:#7f1d1d;color:#fca5a5;" onclick="deleteBet(${b.id})">Ta bort</button>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+
+    async function runAutoSettle() {
+      const btn = document.getElementById("btnAutoSettle");
+      btn.disabled = true; btn.textContent = "Rättar...";
+      try {
+        const res = await fetch("/api/bets/auto-settle", { method: "POST" });
+        const d = await res.json();
+        document.getElementById("autoSettleNote").textContent =
+          `Kollade ${d.checked} väntande spel → ${d.settled} rättade, ${d.voided} void (DNP), ${d.still_pending} kvar.`;
+        toast(`Rättade ${d.settled} spel (${d.voided} void).`);
+        await loadTrackedBets();
+      } catch (e) {
+        toast("Fel vid automatisk rättning: " + e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = "Kolla stats & rätta nu";
+      }
+    }
+
+    async function deleteBet(id) {
+      if (!confirm(`Ta bort spel #${id}?`)) return;
+      const res = await fetch(`/api/bets/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        toast(`Tog bort spel #${id}.`);
+        await loadTrackedBets();
+      } else {
+        toast("Kunde inte ta bort spelet.");
+      }
     }
 
     async function settlePrompt(id) {

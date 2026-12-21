@@ -244,6 +244,26 @@ def load_tracked_bets(db_path: Path | str = DB_PATH) -> pd.DataFrame:
         return pd.read_sql_query("SELECT * FROM tracked_bets ORDER BY placed_at DESC, id DESC", conn)
 
 
+def delete_bet(bet_id: int, db_path: Path | str = DB_PATH) -> bool:
+    with connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM tracked_bets WHERE id = ?", (bet_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def void_bet(bet_id: int, db_path: Path | str = DB_PATH) -> dict:
+    with connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM tracked_bets WHERE id = ?", (bet_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"Hittade inget spel med id={bet_id}")
+        conn.execute(
+            "UPDATE tracked_bets SET actual_stat = NULL, result = 'void', profit = 0.0 WHERE id = ?",
+            (bet_id,),
+        )
+        conn.commit()
+        return dict(conn.execute("SELECT * FROM tracked_bets WHERE id = ?", (bet_id,)).fetchone())
+
+
 def upsert_player_profiles(df: pd.DataFrame, db_path: Path | str = DB_PATH) -> int:
     if df.empty:
         return 0

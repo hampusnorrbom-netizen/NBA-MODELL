@@ -36,6 +36,7 @@ from .config import (
 )
 from .data_fetcher import sync_positions, sync_seasons
 from .db import (
+    delete_bet,
     insert_bet,
     load_game_logs,
     load_player_pos_map,
@@ -46,6 +47,7 @@ from .db import (
 from .ev import devig_multiplicative, expected_value, fair_odds_from_probs, fractional_kelly, implied_probability, scan_for_value
 from .features import compute_defense_vs_position, compute_team_context, estimate_league_rate_correlation
 from .live_context import (
+    auto_settle_pending_bets,
     estimate_absence_adjustment,
     fetch_injury_report,
     fetch_todays_games,
@@ -557,10 +559,23 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         }
 
     @app.get("/api/bets")
-    def get_bets() -> dict[str, Any]:
+    def get_bets(auto_settle: bool = Query(default=True)) -> dict[str, Any]:
+        auto_summary = None
+        if auto_settle and _cache_get("auto_settle_run", max_age_s=300.0) is None:
+            try:
+                auto_summary = auto_settle_pending_bets(db_path=db_path)
+                _cache_set("auto_settle_run", True)
+            except Exception:
+                auto_summary = None
+
         df = load_tracked_bets(db_path)
         if df.empty:
-            return {"summary": {"total": 0, "settled": 0, "staked": 0, "profit": 0, "roi": 0, "clv": None}, "bets": []}
+            return {
+                "summary": {"total": 0, "settled": 0, "staked": 0, "profit": 0, "roi": 0, "clv": None},
+                "bets": [],
+                "auto_settle": auto_summary,
+            }
+        # Räkna bara avgjorda spel (win/loss/push) i omsättning & ROI; void (DNP) återbetalas
         settled = df[df["result"].isin(["win", "loss", "push"])]
         staked = float(settled["stake"].sum()) if not settled.empty else 0.0
         profit = float(settled["profit"].sum()) if not settled.empty else 0.0
@@ -597,7 +612,21 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
                 "clv": round(clv, 2) if clv is not None else None,
             },
             "bets": bets,
+            "auto_settle": auto_summary,
         }
+
+    @app.post("/api/bets/auto-settle")
+    def api_auto_settle() -> dict[str, Any]:
+        result = auto_settle_pending_bets(db_path=db_path)
+        _cache_set("auto_settle_run", True)
+        return result
+
+    @app.delete("/api/bets/{bet_id}")
+    def api_delete_bet(bet_id: int) -> dict[str, Any]:
+        ok = delete_bet(bet_id, db_path=db_path)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Hittade inget spel med id={bet_id}")
+        return {"deleted": bet_id}
 
     @app.post("/api/bets")
     def api_log_bet(req: LogBetRequest) -> dict[str, Any]:

@@ -253,6 +253,189 @@ def estimate_opponent_def_adjustment(
     return mult, notes
 
 
+def fetch_completed_player_stats_espn(
+    dates: list[str],
+    timeout: int = 12,
+) -> dict[str, list[dict]]:
+    """Hämtar boxscore-stats (PTS, REB, AST, MIN, DNP) från färdigspelade NBA-matcher via ESPN.
+
+    Returnerar dict: normalize_player_name(namn) -> lista av {game_date, did_not_play, min, pts, reb, ast}.
+    """
+    session = requests.Session()
+    by_player: dict[str, list[dict]] = {}
+    seen_events: set[str] = set()
+
+    for d_raw in sorted({d.replace("-", "")[:8] for d in dates if d}):
+        resp = session.get(
+            "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+            params={"dates": d_raw},
+            timeout=timeout,
+        )
+        if not resp.ok:
+            continue
+        for ev in resp.json().get("events", []):
+            eid = str(ev.get("id", ""))
+            if not eid or eid in seen_events:
+                continue
+            completed = bool(ev.get("status", {}).get("type", {}).get("completed", False))
+            if not completed:
+                continue
+            seen_events.add(eid)
+            gdate = str(ev.get("date", ""))[:10]
+            s_resp = session.get(
+                "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary",
+                params={"event": eid},
+                timeout=timeout,
+            )
+            if not s_resp.ok:
+                continue
+            for team_block in s_resp.json().get("boxscore", {}).get("players", []):
+                stat_groups = team_block.get("statistics", [])
+                if not stat_groups:
+                    continue
+                sg = stat_groups[0]
+                labels = [str(x).upper() for x in sg.get("labels", [])]
+                idx_min = labels.index("MIN") if "MIN" in labels else -1
+                idx_pts = labels.index("PTS") if "PTS" in labels else -1
+                idx_reb = labels.index("REB") if "REB" in labels else -1
+                idx_ast = labels.index("AST") if "AST" in labels else -1
+                if idx_pts < 0 or idx_reb < 0 or idx_ast < 0:
+                    continue
+
+                for ath in sg.get("athletes", []):
+                    name = str((ath.get("athlete") or {}).get("displayName", "")).strip()
+                    if not name:
+                        continue
+                    dnp = bool(ath.get("didNotPlay", False))
+                    stats = ath.get("stats") or []
+
+                    def _num(i: int) -> float:
+                        if i < 0 or i >= len(stats):
+                            return 0.0
+                        try:
+                            return float(str(stats[i]).split(":")[0])
+                        except ValueError:
+                            return 0.0
+
+                    entry = {
+                        "event_id": eid,
+                        "game_date": gdate,
+                        "espn_date": f"{d_raw[:4]}-{d_raw[4:6]}-{d_raw[6:8]}",
+                        "did_not_play": dnp,
+                        "min": 0.0 if dnp else _num(idx_min),
+                        "pts": 0.0 if dnp else _num(idx_pts),
+                        "reb": 0.0 if dnp else _num(idx_reb),
+                        "ast": 0.0 if dnp else _num(idx_ast),
+                    }
+                    by_player.setdefault(normalize_player_name(name), []).append(entry)
+
+    return by_player
+
+
+def auto_settle_pending_bets(
+    db_path: str | object | None = None,
+    stats_fetcher=None,
+) -> dict:
+    """Rättar automatiskt alla väntande spel i tracked_bets mot färdigspelade ESPN-boxscores."""
+    from datetime import timedelta
+
+    from .config import DB_PATH, MARKET_COMPONENTS
+    from .db import load_tracked_bets, settle_bet, void_bet
+
+    target_db = db_path or DB_PATH
+    df = load_tracked_bets(db_path=target_db)
+    if df.empty:
+        return {"checked": 0, "settled": 0, "voided": 0, "still_pending": 0, "details": []}
+
+    pending = df[df["result"] == "pending"]
+    if pending.empty:
+        return {"checked": 0, "settled": 0, "voided": 0, "still_pending": 0, "details": []}
+
+    # Samla datumfönster (-1, 0, +1 dag) runt varje väntande spels datum (täcker US/SV tidszoner)
+    date_candidates: set[str] = set()
+    today_dt = date.today()
+    for g_str in pending["game_date"].dropna().unique():
+        try:
+            gd = date.fromisoformat(str(g_str)[:10])
+        except ValueError:
+            continue
+        for delta in (-1, 0, 1):
+            d_cand = gd + timedelta(days=delta)
+            if d_cand <= today_dt + timedelta(days=1):
+                date_candidates.add(d_cand.strftime("%Y-%m-%d"))
+
+    fetcher = stats_fetcher or fetch_completed_player_stats_espn
+    stats_by_player = fetcher(sorted(date_candidates))
+
+    settled_cnt = 0
+    voided_cnt = 0
+    details: list[dict] = []
+
+    for _, row in pending.iterrows():
+        bet_id = int(row["id"])
+        p_norm = normalize_player_name(str(row["player_name"]))
+        market = str(row["market"]).upper()
+        bet_date_str = str(row["game_date"])[:10]
+        try:
+            bet_dt = date.fromisoformat(bet_date_str)
+        except ValueError:
+            continue
+
+        entries = stats_by_player.get(p_norm, [])
+        if not entries:
+            continue
+
+        # Välj närmaste färdigspelade match inom [-1, +1] dygn från spelets datum
+        matched = []
+        for e in entries:
+            for d_field in (e.get("espn_date", ""), e.get("game_date", "")):
+                if not d_field:
+                    continue
+                try:
+                    ed = date.fromisoformat(str(d_field)[:10])
+                except ValueError:
+                    continue
+                diff = abs((ed - bet_dt).days)
+                if diff <= 1:
+                    matched.append((diff, e))
+                    break
+        if not matched:
+            continue
+        matched.sort(key=lambda x: x[0])
+        game_stat = matched[0][1]
+
+        if game_stat["did_not_play"] or game_stat["min"] <= 0:
+            void_bet(bet_id, db_path=target_db)
+            voided_cnt += 1
+            details.append({"id": bet_id, "player": str(row["player_name"]), "result": "void", "stat": None})
+            continue
+
+        comps = MARKET_COMPONENTS.get(market, ())
+        if not comps:
+            continue
+        actual_val = sum(float(game_stat[c.lower()]) for c in comps)
+        updated = settle_bet(bet_id, actual_stat=actual_val, db_path=target_db)
+        settled_cnt += 1
+        details.append(
+            {
+                "id": bet_id,
+                "player": str(row["player_name"]),
+                "market": market,
+                "actual": actual_val,
+                "result": updated["result"],
+                "profit": updated["profit"],
+            }
+        )
+
+    return {
+        "checked": int(len(pending)),
+        "settled": settled_cnt,
+        "voided": voided_cnt,
+        "still_pending": int(len(pending) - settled_cnt - voided_cnt),
+        "details": details,
+    }
+
+
 def estimate_absence_adjustment(
     game_logs: pd.DataFrame,
     player_name: str,
