@@ -97,8 +97,11 @@ class ScanRequest(BaseModel):
     with_injuries: bool = True
     bankroll: float = DEFAULT_BANKROLL
     kelly_fraction: float = DEFAULT_KELLY_FRACTION
-    min_ev_pct: float = DEFAULT_MIN_EV_PCT
-    n_sims: int = 2500
+    min_ev_pct: float = 0.05
+    n_sims: int = 3000
+    quality_mode: bool = True
+    max_per_player: int = 1
+    max_picks: int = 18
 
 
 class LogBetRequest(BaseModel):
@@ -485,7 +488,13 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             n_sims=req.n_sims,
             pos_map=pos_map,
             out_by_team=out_by_team,
+            shrink_to_market=req.quality_mode,
+            max_per_player=req.max_per_player if req.quality_mode else None,
+            min_games_filter=6 if req.quality_mode else 0,
+            min_minutes_filter=16.0 if req.quality_mode else 0.0,
         )
+        if req.quality_mode and req.max_picks > 0:
+            bets = bets[: req.max_picks]
 
         # Skicka även tillbaka råa oddsrader (begränsat) så användaren kan fylla i andra bolag
         preview_quotes = []
@@ -511,6 +520,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
                 {
                     **asdict(b),
                     "model_prob_pct": round(b.model_prob * 100.0, 1),
+                    "raw_ev_pct_display": round(b.raw_ev_pct * 100.0, 2),
                     "ev_pct_display": round(b.ev_pct * 100.0, 2),
                     "edge_pct_display": round(b.edge_pct * 100.0, 2),
                     "kelly_pct_display": round(b.kelly_pct * 100.0, 2),

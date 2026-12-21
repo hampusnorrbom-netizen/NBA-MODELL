@@ -316,6 +316,23 @@ def fetch_unibet_se_props(
         away_abbr = NBA_TEAM_NAME_TO_ABBR.get(away_name, "")
         gdate = str(ev.get("start", ""))[:10]
 
+        # Hämta Unibets egna match-total (O/U) och handicap (spread) för blowout-risk & implied team points!
+        home_spread: float | None = None
+        game_total: float | None = None
+        for bo in item.get("betOffers", []):
+            c_lbl = str(bo.get("criterion", {}).get("label", "")).strip().lower()
+            if "handicap" in c_lbl and "inklusive förlängning" in c_lbl:
+                for oc in bo.get("outcomes", []):
+                    if str(oc.get("participant", "")).strip() == home_name or str(oc.get("label", "")).strip() == home_name:
+                        if oc.get("line") is not None:
+                            home_spread = float(oc["line"]) / 1000.0
+                            break
+            elif c_lbl == "antal poäng - inklusive förlängning":
+                for oc in bo.get("outcomes", []):
+                    if oc.get("line") is not None:
+                        game_total = float(oc["line"]) / 1000.0
+                        break
+
         ev_resp = session.get(
             f"{KAMBI_UNIBET_SE_BASE}/betoffer/event/{event_id}.json",
             params={"lang": "sv_SE", "market": "SE"},
@@ -358,6 +375,8 @@ def fetch_unibet_se_props(
                         "opp_abbr": away_abbr,
                         "home_team_abbr": home_abbr,
                         "away_team_abbr": away_abbr,
+                        "home_spread": home_spread,
+                        "game_total": game_total,
                         "is_home": 1,
                         "market": market,
                         "line": line,

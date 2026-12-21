@@ -22,6 +22,7 @@ from .features import (
     build_player_history_summary,
     compute_defense_vs_position,
     compute_team_context,
+    detect_projected_starters,
     estimate_league_rate_correlation,
 )
 from .live_context import estimate_absence_adjustment
@@ -53,6 +54,13 @@ class ValueBet:
     books_compared: str
     min_proj: float
     games_played: int
+    raw_model_prob: float = 0.0
+    raw_ev_pct: float = 0.0
+    is_starter: int = 0
+    quality_grade: str = "B"
+    reasons: str = ""
+    lineup_warning: bool = False
+    model_weight: float = 0.55
 
 
 def kelly_to_units(kelly_pct: float, min_units: float = 0.5, max_units: float = 3.0) -> float:
@@ -127,6 +135,47 @@ def _format_book_label(book_key: str) -> str:
     return SUPPORTED_BOOKMAKERS.get(book_key, book_key.title())
 
 
+def _compute_confidence_weight(summary: dict, has_two_sided_market: bool) -> float:
+    """Hur mycket vi litar på modellen vs marknadens deviggade odds (Bayesian shrinkage).
+
+    Även erfarna kvantmodeller blandar alltid sin sannolikhet med marknadens pris
+    eftersom marknaden känner till sena startfemme-/skade-/coachingbeslut.
+    """
+    n_curr = int(summary.get("games_curr_season_team", summary.get("games_played", 0)))
+    min_std = float(summary.get("min_std", 4.5))
+    is_starter = bool(summary.get("is_starter", 0))
+
+    w = 0.42
+    w += min(0.14, n_curr / 20.0 * 0.14)
+    if is_starter:
+        w += 0.06
+    if min_std <= 3.5:
+        w += 0.04
+    elif min_std >= 5.8:
+        w -= 0.08
+    if not has_two_sided_market:
+        return 1.0
+    return float(max(0.32, min(0.62, w)))
+
+
+def _quality_grade(adj_ev: float, is_starter: int, games_played: int, min_std: float, lineup_warning: bool) -> str:
+    if lineup_warning:
+        return "C"
+    score = 0.0
+    score += min(4.0, adj_ev * 40.0)
+    if is_starter:
+        score += 1.5
+    if games_played >= 15:
+        score += 1.0
+    if min_std <= 4.0:
+        score += 1.0
+    if score >= 5.6:
+        return "A+"
+    if score >= 4.2:
+        return "A"
+    return "B"
+
+
 def scan_for_value(
     game_logs: pd.DataFrame,
     odds_df: pd.DataFrame,
@@ -141,8 +190,12 @@ def scan_for_value(
     seed: int = 42,
     pos_map: dict[int, str] | None = None,
     out_by_team: dict[str, list[str]] | None = None,
+    shrink_to_market: bool = False,
+    max_per_player: int | None = None,
+    min_games_filter: int = 0,
+    min_minutes_filter: float = 0.0,
 ) -> tuple[list[ValueBet], list[str]]:
-    """Skannar odds mot modellens simuleringar och väljer bästa lina/odds bland valda spelbolag."""
+    """Skannar odds mot modellens simuleringar med starters, Vegas total/spread, DvP, skador & valfri marknadskrympning."""
     if odds_df.empty:
         return [], ["Inga oddsrader att skanna."]
 
@@ -151,6 +204,7 @@ def scan_for_value(
     team_ctx = compute_team_context(logs, as_of_date=gdate)
     league_corr = estimate_league_rate_correlation(logs, as_of_date=gdate)
     dvp_ctx = compute_defense_vs_position(logs, pos_map=pos_map, as_of_date=gdate) if pos_map else None
+    starter_ids = detect_projected_starters(logs, as_of_date=gdate)
 
     # Förberäkna normaliserat spelarnamn och grupperade spelarloggar EN gång (10x snabbare i molnet!)
     unique_names = logs["player_name"].dropna().unique()
@@ -167,7 +221,7 @@ def scan_for_value(
     sharp_set = {normalize_bookmaker(b) for b in sharp_books}
 
     warnings: list[str] = []
-    projection_cache: dict[tuple[str, str, int, float | None, float], object] = {}
+    projection_cache: dict[tuple[str, str, int, float | None, float], tuple[object | None, dict | None]] = {}
     results: list[ValueBet] = []
 
     group_cols = ["player_name", "market", "line"]
@@ -180,12 +234,20 @@ def scan_for_value(
         usage_raw = first.get("usage_bump")
         usage_bump = float(usage_raw) if pd.notna(usage_raw) and str(usage_raw).strip() != "" else 1.0
 
+        # Vegas game total & team spread från Unibet SE:s listView (om tillgängligt)
+        gt_raw = first.get("game_total")
+        game_total = float(gt_raw) if pd.notna(gt_raw) and str(gt_raw).strip() != "" else None
+        hs_raw = first.get("home_spread")
+        team_spread = None
+        if pd.notna(hs_raw) and str(hs_raw).strip() != "":
+            hs = float(hs_raw)
+            team_spread = hs if is_home == 1 else -hs
+
         p_key = normalize_player_name(str(player_name))
         cache_key = (p_key, opp_abbr, is_home, min_override, usage_bump)
         if cache_key not in projection_cache:
             player_df = by_player_norm.get(p_key)
             if player_df is None:
-                # Fallback substring-match bara om exakt namn saknas
                 matches = [k for k in by_player_norm if p_key in k]
                 if len(matches) == 1:
                     player_df = by_player_norm[matches[0]]
@@ -195,8 +257,9 @@ def scan_for_value(
                     player_df = None
 
             proj = None
+            summary = None
             if player_df is not None:
-                summary = build_player_history_summary(player_df, game_date=gdate)
+                summary = build_player_history_summary(player_df, game_date=gdate, starter_ids=starter_ids)
                 if summary is not None:
                     inj_adj = None
                     if out_by_team:
@@ -226,12 +289,18 @@ def scan_for_value(
                         pos_group=pg,
                         dvp_context=dvp_ctx,
                         injury_adjustment=inj_adj,
+                        game_total=game_total,
+                        team_spread=team_spread,
                     )
-            projection_cache[cache_key] = proj
+            projection_cache[cache_key] = (proj, summary)
 
-        proj = projection_cache[cache_key]
-        if proj is None:
+        proj, summary = projection_cache[cache_key]
+        if proj is None or summary is None:
             warnings.append(f"Hoppade över {player_name} ({market} {line}): saknar tillräcklig historik.")
+            continue
+
+        # Strikt kvalitetsfilter för spelare med för få matcher eller för liten roll
+        if summary["games_played"] < min_games_filter or proj.min_proj < min_minutes_filter:
             continue
 
         # Beräkna skarp referenssannolikhet om t.ex. Pinnacle finns i datan
@@ -243,16 +312,24 @@ def scan_for_value(
                 po, pu, _ = devig_multiplicative(float(srow["over_odds"]), float(srow["under_odds"]))
                 sharp_probs = {"over": po, "under": pu}
 
-        # Line shopping bara över användarens valda spelbolag
         playable = grp[grp["bookmaker"].isin(allowed_set)]
         if playable.empty:
             continue
 
-        p_over = proj.prob_over(market, float(line))
-        p_under = proj.prob_under(market, float(line))
+        # Devigga spelbara bolagets tvåvägsodds för Bayesian marknadskrympning
+        market_probs: dict[str, float] = {}
+        first_play = playable.iloc[0]
+        if pd.notna(first_play.get("over_odds")) and pd.notna(first_play.get("under_odds")):
+            o1, u1 = float(first_play["over_odds"]), float(first_play["under_odds"])
+            if o1 > 1.0 and u1 > 1.0:
+                po_m, pu_m, _ = devig_multiplicative(o1, u1)
+                market_probs = {"over": po_m, "under": pu_m}
+
+        p_over_raw = proj.prob_over(market, float(line))
+        p_under_raw = proj.prob_under(market, float(line))
         p_push = proj.prob_push(market, float(line))
 
-        for side, col, win_p in (("over", "over_odds", p_over), ("under", "under_odds", p_under)):
+        for side, col, raw_win_p in (("over", "over_odds", p_over_raw), ("under", "under_odds", p_under_raw)):
             valid = playable[playable[col].notna() & (pd.to_numeric(playable[col], errors="coerce") > 1.0)].copy()
             if valid.empty:
                 continue
@@ -262,6 +339,18 @@ def scan_for_value(
             best_odds = float(best_row[col])
             best_book = _format_book_label(str(best_row["bookmaker"]))
 
+            ref_market_p = sharp_probs.get(side) if side in sharp_probs else market_probs.get(side)
+            if shrink_to_market and ref_market_p is not None:
+                w_mod = _compute_confidence_weight(summary, has_two_sided_market=True)
+                non_push = max(1e-9, 1.0 - p_push)
+                eff_raw = raw_win_p / non_push
+                eff_blended = w_mod * eff_raw + (1.0 - w_mod) * ref_market_p
+                win_p = eff_blended * non_push
+            else:
+                w_mod = 1.0
+                win_p = raw_win_p
+
+            raw_ev = expected_value(raw_win_p, best_odds, push_prob=p_push)
             ev = expected_value(win_p, best_odds, push_prob=p_push)
             imp = implied_probability(best_odds)
             fair = fair_odds_from_probs(win_p, push_prob=p_push)
@@ -275,6 +364,9 @@ def scan_for_value(
                 max_stake_pct=max_stake_pct,
             )
 
+            # Om råmodellens avvikelse från marknaden är extrem -> varningsflagga för sen skada/rolländring
+            lineup_warning = abs(raw_ev) >= 0.25
+
             if ev < min_ev_pct:
                 continue
 
@@ -283,7 +375,12 @@ def scan_for_value(
                 for _, r in valid.iterrows()
             )
             rec_units = ev_to_units(ev, min_units=0.5, max_units=3.0)
+            if lineup_warning:
+                rec_units = min(rec_units, 0.5)
             unit_value = bankroll * 0.01  # 1u = 1% av bankrullen
+            grade = _quality_grade(ev, proj.is_starter, proj.games_played, proj.min_std, lineup_warning)
+            reasons = " • ".join(proj.factor_notes)
+
             results.append(
                 ValueBet(
                     player_name=proj.player_name,
@@ -300,7 +397,7 @@ def scan_for_value(
                     push_prob=p_push,
                     fair_odds=round(fair, 2),
                     implied_prob=imp,
-                    sharp_prob=sharp_probs.get(side),
+                    sharp_prob=sharp_probs.get(side) or market_probs.get(side),
                     edge_pct=edge,
                     ev_pct=ev,
                     kelly_pct=k_pct,
@@ -309,8 +406,28 @@ def scan_for_value(
                     books_compared=compared,
                     min_proj=round(proj.min_proj, 1),
                     games_played=proj.games_played,
+                    raw_model_prob=raw_win_p,
+                    raw_ev_pct=raw_ev,
+                    is_starter=proj.is_starter,
+                    quality_grade=grade,
+                    reasons=reasons,
+                    lineup_warning=lineup_warning,
+                    model_weight=round(w_mod, 2),
                 )
             )
 
-    results.sort(key=lambda x: x.ev_pct, reverse=True)
+    # Sortera på kvalitet (varningsflaggade sist, sedan högst justerat värde %)
+    results.sort(key=lambda x: (0 if not x.lineup_warning else 1, -x.ev_pct))
+
+    # Max N bästa spel per spelare (undviker att samma spelare tar 4 rader i tabellen!)
+    if max_per_player is not None and max_per_player > 0:
+        deduped: list[ValueBet] = []
+        counts: dict[str, int] = {}
+        for bet in results:
+            k = normalize_player_name(bet.player_name)
+            if counts.get(k, 0) < max_per_player:
+                deduped.append(bet)
+                counts[k] = counts.get(k, 0) + 1
+        results = deduped
+
     return results, warnings

@@ -165,14 +165,17 @@
         </div>
         <div class="row">
           <label>Bankrulle (kr, 1u = 1%)<input type="number" id="scanBankroll" value="10000" step="500" style="width:140px" onchange="runScan('unibet')" /></label>
-          <label>Min värde (%)<input type="number" id="scanMinEv" value="4.0" step="0.5" style="width:95px" onchange="runScan('unibet')" /></label>
-          <label>Sök spelare/lag<input id="betSearch" placeholder="T.ex. Jokic, LAL..." oninput="renderBets()" style="width:180px" /></label>
+          <label>Min värde (%)<input type="number" id="scanMinEv" value="5.0" step="0.5" style="width:95px" onchange="runScan('unibet')" /></label>
+          <label>Sök spelare/lag<input id="betSearch" placeholder="T.ex. Jokic, LAL..." oninput="renderBets()" style="width:170px" /></label>
           <label>Marknad
             <select id="marketFilter" onchange="renderBets()">
               <option value="">Alla marknader</option>
               <option>PTS</option><option>REB</option><option>AST</option>
               <option>PRA</option><option>PR</option><option>PA</option><option>RA</option>
             </select>
+          </label>
+          <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
+            <input type="checkbox" id="qualityMode" checked onchange="runScan('unibet')" /> Kvalitetsläge (max 1/spelare)
           </label>
           <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
             <input type="checkbox" id="hideExtremeEv" checked onchange="renderBets()" /> Dölj extremt (&ge; 20%)
@@ -183,22 +186,22 @@
         </div>
         <input type="hidden" id="scanKelly" value="0.25" />
         <div class="note" id="scanMeta">
-          Skannar automatiskt alla 7 marknader på <strong>Unibet Sverige</strong> (<code>PTS, REB, AST, PRA, PR, PA, RA</code>) — rekommenderad insats <strong>0.5u–3.0u max</strong> (1u = 1% av bankrullen).
+          Kvalitetsläge väger in <strong>starters, skador, usage, DvP, pace, B2B/3-på-4, Unibets O/U &amp; spread (blowout-risk)</strong> samt <strong>krymper mot marknaden</strong> för att bara lyfta fram de skarpaste spelen (<strong>0.5u–3.0u max</strong>).
         </div>
       </div>
 
       <div class="card">
-        <h2>Rekommenderade spel (sorterade efter värde %)</h2>
+        <h2>Rekommenderade spel (sorterade efter kvalitet &amp; justerat värde %)</h2>
         <div style="overflow-x:auto;">
           <table>
             <thead>
               <tr>
-                <th>Spelare</th><th>Match</th><th>Marknad</th><th>Spel</th>
+                <th>Betyg</th><th>Spelare &amp; faktorer</th><th>Match</th><th>Marknad</th><th>Spel</th>
                 <th class="num">Unibet</th><th class="num">Fair</th><th class="num">Snitt</th>
                 <th class="num">P(vinst)</th><th class="num">Värde %</th><th class="num">Rek. insats</th><th>Åtgärd</th>
               </tr>
             </thead>
-            <tbody id="betsBody"><tr><td colspan="11" class="note">Hämtar automatiskt dagens Unibet SE-marknad…</td></tr></tbody>
+            <tbody id="betsBody"><tr><td colspan="12" class="note">Hämtar automatiskt dagens Unibet SE-marknad…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -399,18 +402,26 @@
       document.getElementById("kpiUnits").textContent = count ? `${totalU.toFixed(1)}u` : "-";
 
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="11" class="note">Inga +EV-spel matchar nuvarande filter.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="note">Inga spel klarar kvalitetskraven just nu (prova sänka Min värde % något).</td></tr>`;
         return;
       }
       tbody.innerHTML = filtered.map(b => {
         const u = formatUnits(b);
-        const evBadge = b.ev_pct_display >= 20
-          ? `<span class="pill warn" title="Mycket högt EV — dubbelkolla startfemma och skador!">⚠ +${b.ev_pct_display.toFixed(1)}%</span>`
+        const grade = b.quality_grade || "B";
+        const gradeCls = grade.startsWith("A") ? "ev" : (grade === "C" ? "warn" : "info");
+        const evBadge = b.lineup_warning || b.ev_pct_display >= 20
+          ? `<span class="pill warn" title="Stor avvikelse mot marknaden — dubbelkolla startfemma och sena skador!">⚠ +${b.ev_pct_display.toFixed(1)}%</span>`
           : `<span class="pill ev">+${b.ev_pct_display.toFixed(1)}%</span>`;
+        const rawNote = typeof b.raw_ev_pct_display === "number" ? `<div style="font-size:10px;color:var(--muted)">rå ${b.raw_ev_pct_display >= 0 ? "+" : ""}${b.raw_ev_pct_display.toFixed(1)}%</div>` : "";
+        const roleBadge = b.is_starter ? `<span class="pill info" style="font-size:10px;padding:1px 5px">START</span>` : `<span class="pill" style="font-size:10px;padding:1px 5px">BÄNK</span>`;
         const uColor = u >= 2.5 ? "var(--green)" : (u >= 1.5 ? "var(--accent)" : "var(--text)");
         return `
         <tr>
-          <td><strong>${b.player_name}</strong></td>
+          <td><span class="pill ${gradeCls}">${grade}</span></td>
+          <td>
+            <strong>${b.player_name}</strong> ${roleBadge}
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">${b.reasons || ""}</div>
+          </td>
           <td>${b.team}/${b.opp}</td>
           <td>${b.market}</td>
           <td>${b.side} ${b.line.toFixed(1)}</td>
@@ -418,7 +429,7 @@
           <td class="num">${b.fair_odds.toFixed(2)}</td>
           <td class="num">${b.model_mean.toFixed(1)}</td>
           <td class="num">${b.model_prob_pct.toFixed(1)}%</td>
-          <td class="num">${evBadge}</td>
+          <td class="num">${evBadge}${rawNote}</td>
           <td class="num"><strong style="color:${uColor}">${u.toFixed(1)}u</strong> <span style="color:var(--muted);font-size:11px">(${b.suggested_stake.toFixed(0)} kr)</span></td>
           <td><button class="sm green" onclick='quickLogBet(${JSON.stringify(b)})'>Logga</button></td>
         </tr>`;
@@ -428,13 +439,14 @@
     async function runScan(source) {
       const btn = document.getElementById("btnUnibetScan");
       btn.disabled = true; btn.textContent = "Skannar...";
-      document.getElementById("scanMeta").textContent = "Hämtar live-odds från Unibet SE och beräknar värde % & units (0.5u–3.0u)...";
+      document.getElementById("scanMeta").textContent = "Analyserar Unibet SE med starters, skador, DvP, Vegas O/U & spread (blowout-risk)...";
       const body = {
         source,
         with_injuries: document.getElementById("scanInjuries").checked,
+        quality_mode: document.getElementById("qualityMode").checked,
         bankroll: parseFloat(document.getElementById("scanBankroll").value) || 10000,
         kelly_fraction: parseFloat(document.getElementById("scanKelly").value) || 0.25,
-        min_ev_pct: (parseFloat(document.getElementById("scanMinEv").value) || 4.0) / 100.0,
+        min_ev_pct: (parseFloat(document.getElementById("scanMinEv").value) || 5.0) / 100.0,
       };
       try {
         const res = await fetch("/api/scan", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });

@@ -39,6 +39,11 @@ class ProjectionResult:
     injury_notes: list[str] = field(default_factory=list)
     applied_min_bump: float = 0.0
     applied_pts_mult: float = 1.0
+    is_starter: int = 0
+    is_3_in_4: int = 0
+    implied_team_pts: float | None = None
+    spread_for_team: float | None = None
+    factor_notes: list[str] = field(default_factory=list)
 
     def prob_over(self, market: str, line: float) -> float:
         arr = self.samples[market]
@@ -118,12 +123,23 @@ def simulate_player_game(
     pos_group: str = "F",
     dvp_context: pd.DataFrame | None = None,
     injury_adjustment: InjuryAdjustment | None = None,
+    game_total: float | None = None,
+    team_spread: float | None = None,
 ) -> ProjectionResult:
-    """Projicerar och simulerar korrelerade matchutfall för PTS, REB, AST och kombomarknader."""
+    """Projicerar och simulerar korrelerade matchutfall med alla nyckelfaktorer."""
     rng = np.random.default_rng(seed)
     team = summary["team_abbr"]
     opp = opp_abbr.strip().upper()
     pg = str(pos_group or "F").upper()
+    is_starter = int(summary.get("is_starter", 1 if summary["min_proj_base"] >= 26.0 else 0))
+    is_3_in_4 = int(summary.get("is_3_in_4", 0))
+    rest_days = int(summary.get("rest_days", 2))
+    factor_notes: list[str] = []
+
+    if is_starter:
+        factor_notes.append("Start")
+    else:
+        factor_notes.append("Bänk")
 
     # Hämta tempo och motståndarförsvar (default = 1.0 om laget saknas i historik)
     def _ctx(abbr: str, col: str) -> float:
@@ -155,6 +171,17 @@ def simulate_player_game(
     def_reb = 1.0 + 0.65 * ((w_dvp * dvp_reb_raw + (1.0 - w_dvp) * overall_reb) - 1.0)
     def_ast = 1.0 + 0.65 * ((w_dvp * dvp_ast_raw + (1.0 - w_dvp) * overall_ast) - 1.0)
 
+    # Vegas implied team total (från Unibets O/U + handicap) — ankare för matchbilden!
+    implied_team_pts: float | None = None
+    vegas_factor = 1.0
+    if game_total is not None and np.isfinite(game_total) and 190.0 <= float(game_total) <= 270.0:
+        spread_val = float(team_spread) if (team_spread is not None and np.isfinite(team_spread)) else 0.0
+        implied_team_pts = float((float(game_total) - spread_val) / 2.0)
+        # Ligasnitt ~114.5 poäng per lag
+        raw_vf = implied_team_pts / 114.5
+        vegas_factor = float(np.clip(1.0 + 0.55 * (raw_vf - 1.0), 0.90, 1.12))
+        factor_notes.append(f"Implied {implied_team_pts:.0f}p")
+
     home_pts_ast = 1.015 if is_home else 0.985
     home_reb = 1.008 if is_home else 0.992
 
@@ -164,19 +191,63 @@ def simulate_player_game(
     inj_ast = injury_adjustment.ast_mult if injury_adjustment else 1.0
     inj_notes = list(injury_adjustment.notes) if injury_adjustment else []
 
+    # Blowout-risk från lagets spread: stor favorit/underdog -> färre 4Q-minuter för starters
+    blowout_min_adj = 0.0
+    blowout_std_bump = 0.0
+    if team_spread is not None and np.isfinite(team_spread):
+        abs_sp = abs(float(team_spread))
+        if abs_sp >= 9.0:
+            excess = abs_sp - 8.0
+            if is_starter:
+                blowout_min_adj = -float(np.clip(0.22 * excess, 0.0, 3.5))
+                blowout_std_bump = float(np.clip(0.18 * excess, 0.0, 1.8))
+                factor_notes.append(f"Blowout {team_spread:+.1f} ({blowout_min_adj:+.1f}m)")
+            else:
+                blowout_min_adj = float(np.clip(0.12 * excess, 0.0, 1.8))
+
+    # Schema / trötthet
+    schedule_min_adj = 0.0
+    fatigue_eff = 1.0
+    if summary["is_b2b"]:
+        schedule_min_adj -= 1.0
+        fatigue_eff *= 0.985
+        factor_notes.append("B2B")
+    elif is_3_in_4:
+        schedule_min_adj -= 0.5
+        fatigue_eff *= 0.992
+        factor_notes.append("3-på-4")
+    elif rest_days >= 3:
+        schedule_min_adj += 0.4
+        factor_notes.append(f"Vila {rest_days}d")
+
+    if abs(pace_factor - 1.0) >= 0.02:
+        factor_notes.append(f"Pace {(pace_factor - 1.0) * 100:+.1f}%")
+    if has_dvp and abs(dvp_pts_raw - 1.0) >= 0.03:
+        factor_notes.append(f"DvP {pg} {(dvp_pts_raw - 1.0) * 100:+.0f}%")
+    if inj_notes:
+        factor_notes.append(f"Skade-bump {inj_min:+.1f}m")
+
     # Steg 1: Minutprojektion
     if minutes_override is not None:
         min_proj = float(np.clip(minutes_override, 4.0, 46.0))
         min_std = min(summary["min_std"], 3.5)
     else:
-        b2b_penalty = -0.8 if summary["is_b2b"] else 0.0
-        min_proj = float(np.clip(summary["min_proj_base"] + b2b_penalty + inj_min, 8.0, 42.0))
-        min_std = float(summary["min_std"])
+        min_proj = float(np.clip(summary["min_proj_base"] + schedule_min_adj + blowout_min_adj + inj_min, 8.0, 42.0))
+        min_std = float(np.clip(summary["min_std"] + blowout_std_bump, 2.2, 9.5))
 
-    # Steg 2: Justerade per-minut-rates
-    pts_pm = summary["pts_pm"] * pace_factor * def_pts * home_pts_ast * usage_bump * inj_pts
-    reb_pm = summary["reb_pm"] * pace_factor * def_reb * home_reb * (1.0 + 0.4 * (usage_bump - 1.0)) * inj_reb
-    ast_pm = summary["ast_pm"] * pace_factor * def_ast * home_pts_ast * (1.0 + 0.6 * (usage_bump - 1.0)) * inj_ast
+    # Steg 2: Justerade per-minut-rates (blanda Vegas implied total med pace/DvP!)
+    if implied_team_pts is not None:
+        pts_env = 0.45 * vegas_factor + 0.55 * (pace_factor * def_pts)
+        ast_env = 0.35 * vegas_factor + 0.65 * (pace_factor * def_ast)
+        reb_env = pace_factor * def_reb
+    else:
+        pts_env = pace_factor * def_pts
+        ast_env = pace_factor * def_ast
+        reb_env = pace_factor * def_reb
+
+    pts_pm = summary["pts_pm"] * pts_env * home_pts_ast * usage_bump * inj_pts * fatigue_eff
+    reb_pm = summary["reb_pm"] * reb_env * home_reb * (1.0 + 0.4 * (usage_bump - 1.0)) * inj_reb
+    ast_pm = summary["ast_pm"] * ast_env * home_pts_ast * (1.0 + 0.6 * (usage_bump - 1.0)) * inj_ast * fatigue_eff
 
     # Blanda spelarens och ligans korrelationsmatris
     if summary.get("player_corr") is not None:
@@ -241,6 +312,11 @@ def simulate_player_game(
         injury_notes=inj_notes,
         applied_min_bump=round(inj_min, 2),
         applied_pts_mult=round(inj_pts, 3),
+        is_starter=is_starter,
+        is_3_in_4=is_3_in_4,
+        implied_team_pts=round(implied_team_pts, 1) if implied_team_pts is not None else None,
+        spread_for_team=round(float(team_spread), 1) if (team_spread is not None and np.isfinite(team_spread)) else None,
+        factor_notes=factor_notes,
     )
 
 
