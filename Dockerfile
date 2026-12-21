@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY data/odds_input.csv ./data/odds_input.csv
-
+COPY data/nba_modell.db ./data/nba_modell.db
 RUN uv sync --frozen --no-dev
 
 EXPOSE 8000
