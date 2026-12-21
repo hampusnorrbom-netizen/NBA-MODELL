@@ -62,6 +62,18 @@ def kelly_to_units(kelly_pct: float, min_units: float = 0.5, max_units: float = 
     return float(max(min_units, min(max_units, rounded)))
 
 
+def ev_to_units(ev_pct: float, min_units: float = 0.5, max_units: float = 3.0) -> float:
+    """Linjär insatsskala efter värde %: <5% -> 0.5u, 5% -> 1.0u, 20%+ -> 3.0u (0.5u-steg)."""
+    ev_points = ev_pct * 100.0
+    if ev_points < 5.0:
+        return float(min_units)
+    if ev_points >= 20.0:
+        return float(max_units)
+    # 2.0u spann över 15 procentenheter (5% -> 20%) = +0.5u per 3.75% EV
+    steps = int((ev_points - 5.0) // 3.75)
+    return float(min(max_units, 1.0 + steps * 0.5))
+
+
 def implied_probability(decimal_odds: float) -> float:
     if decimal_odds <= 1.0:
         raise ValueError(f"Ogiltigt decimalodds: {decimal_odds}")
@@ -270,7 +282,7 @@ def scan_for_value(
                 f"{_format_book_label(str(r['bookmaker']))}:{float(r[col]):.2f}"
                 for _, r in valid.iterrows()
             )
-            rec_units = kelly_to_units(k_pct, min_units=0.5, max_units=3.0)
+            rec_units = ev_to_units(ev, min_units=0.5, max_units=3.0)
             unit_value = bankroll * 0.01  # 1u = 1% av bankrullen
             results.append(
                 ValueBet(

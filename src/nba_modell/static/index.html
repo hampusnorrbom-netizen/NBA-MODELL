@@ -373,7 +373,10 @@
 
     function formatUnits(b) {
       if (typeof b.recommended_units === "number") return b.recommended_units;
-      return Math.max(0.5, Math.min(3.0, Math.round((b.kelly_pct_display || 0) * 2) / 2));
+      const ev = b.ev_pct_display || 0;
+      if (ev < 5) return 0.5;
+      if (ev >= 20) return 3.0;
+      return Math.min(3.0, 1.0 + Math.floor((ev - 5) / 3.75) * 0.5);
     }
 
     function renderBets() {
