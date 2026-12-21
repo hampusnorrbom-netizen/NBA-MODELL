@@ -289,7 +289,8 @@ def fetch_unibet_se_props(
     Ingen inloggning, API-nyckel eller anti-bot-kringgående används.
     """
     list_url = f"{KAMBI_UNIBET_SE_BASE}/listView/basketball/nba.json"
-    resp = requests.get(
+    session = requests.Session()
+    resp = session.get(
         list_url,
         params={"lang": "sv_SE", "market": "SE", "useCombined": "true"},
         timeout=timeout,
@@ -315,7 +316,7 @@ def fetch_unibet_se_props(
         away_abbr = NBA_TEAM_NAME_TO_ABBR.get(away_name, "")
         gdate = str(ev.get("start", ""))[:10]
 
-        ev_resp = requests.get(
+        ev_resp = session.get(
             f"{KAMBI_UNIBET_SE_BASE}/betoffer/event/{event_id}.json",
             params={"lang": "sv_SE", "market": "SE"},
             timeout=timeout,

@@ -98,7 +98,7 @@ class ScanRequest(BaseModel):
     bankroll: float = DEFAULT_BANKROLL
     kelly_fraction: float = DEFAULT_KELLY_FRACTION
     min_ev_pct: float = DEFAULT_MIN_EV_PCT
-    n_sims: int = 6000
+    n_sims: int = 2500
 
 
 class LogBetRequest(BaseModel):
@@ -127,8 +127,22 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-    # Enkel cache i minnet så flera användare inte överbelastar ESPN/Unibet
+    # Enkel cache i minnet så flera användare / 0.1 CPU inte läser SQLite eller överbelastar API:er i onödan
     ttl_cache: dict[str, tuple[float, Any]] = {}
+    db_cache: dict[str, Any] = {"logs": None, "pos_map": None, "loaded_at": 0.0}
+
+    def _get_logs(force: bool = False) -> pd.DataFrame:
+        now = time.monotonic()
+        if force or db_cache["logs"] is None or (now - db_cache["loaded_at"]) > 600.0:
+            db_cache["logs"] = load_game_logs(db_path)
+            db_cache["pos_map"] = load_player_pos_map(db_path)
+            db_cache["loaded_at"] = now
+        return db_cache["logs"]
+
+    def _get_pos_map() -> dict[int, str]:
+        if db_cache["pos_map"] is None:
+            _get_logs()
+        return db_cache["pos_map"] or {}
 
     def _cache_get(key: str, max_age_s: float) -> Any | None:
         item = ttl_cache.get(key)
@@ -176,8 +190,8 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
 
     @app.get("/api/status")
     def status() -> dict[str, Any]:
-        logs = load_game_logs(db_path)
-        pos_map = load_player_pos_map(db_path)
+        logs = _get_logs()
+        pos_map = _get_pos_map()
         seasons = sorted(logs["season"].unique().tolist()) if not logs.empty else []
         min_date = logs["game_date"].min().strftime("%Y-%m-%d") if not logs.empty else None
         max_date = logs["game_date"].max().strftime("%Y-%m-%d") if not logs.empty else None
@@ -195,8 +209,8 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
 
     @app.get("/api/players")
     def list_players() -> dict[str, Any]:
-        logs = load_game_logs(db_path)
-        pos_map = load_player_pos_map(db_path)
+        logs = _get_logs()
+        pos_map = _get_pos_map()
         if logs.empty:
             return {"players": []}
         latest = logs.sort_values("game_date").groupby("player_id", as_index=False).last()
@@ -249,10 +263,10 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
 
     @app.post("/api/project")
     def api_project(req: ProjectRequest) -> dict[str, Any]:
-        logs = load_game_logs(db_path)
+        logs = _get_logs()
         if logs.empty:
             raise HTTPException(status_code=400, detail="Ingen NBA-data i databasen. Synka data först.")
-        pos_map = load_player_pos_map(db_path)
+        pos_map = _get_pos_map()
         gdate = req.game_date or datetime.now().strftime("%Y-%m-%d")
 
         # Ta reda på spelarens lag för skadejustering
@@ -379,10 +393,10 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
 
     @app.post("/api/scan")
     def api_scan(req: ScanRequest) -> dict[str, Any]:
-        logs = load_game_logs(db_path)
+        logs = _get_logs()
         if logs.empty:
             raise HTTPException(status_code=400, detail="Ingen NBA-data i databasen.")
-        pos_map = load_player_pos_map(db_path)
+        pos_map = _get_pos_map()
         gdate = datetime.now().strftime("%Y-%m-%d")
 
         meta: dict[str, Any] = {"source": req.source}
@@ -509,10 +523,10 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
 
     @app.get("/api/backtest")
     def api_backtest(days: int = 15, max_players: int = 40, use_dvp: bool = True) -> dict[str, Any]:
-        logs = load_game_logs(db_path)
+        logs = _get_logs()
         if logs.empty:
             raise HTTPException(status_code=400, detail="Ingen NBA-data i databasen.")
-        pos_map = load_player_pos_map(db_path) if use_dvp else None
+        pos_map = _get_pos_map() if use_dvp else None
         detail, metrics = run_walk_forward_backtest(
             game_logs=logs,
             min_player_games=8,
@@ -613,6 +627,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         try:
             counts = sync_seasons(db_path=db_path, include_previous=req.include_previous)
             pos_count = sync_positions(db_path=db_path)
+            _get_logs(force=True)
             return {"seasons_synced": counts, "positions_synced": pos_count}
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Synk misslyckades: {exc}")

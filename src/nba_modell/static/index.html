@@ -149,68 +149,47 @@
   </nav>
 
   <main>
-    <!-- TAB 1: SCANNER -->
+    <!-- TAB 1: SCANNER (UNIBET SE) -->
     <section class="panel active" id="panel-scan">
       <div class="card">
-        <h2>Hämta & skanna spelvärde (Bet365, Betsson, Unibet, BetMGM)</h2>
+        <h2>Unibet Sverige — Live Player Props (+EV)</h2>
         <div class="row">
           <label>Bankrulle (kr)<input type="number" id="scanBankroll" value="10000" step="500" style="width:120px" /></label>
           <label>Kelly-fraktion<input type="number" id="scanKelly" value="0.25" step="0.05" min="0.05" max="1" style="width:95px" /></label>
-          <label>Min EV (%)<input type="number" id="scanMinEv" value="3.0" step="0.5" style="width:90px" /></label>
+          <label>Min EV (%)<input type="number" id="scanMinEv" value="4.0" step="0.5" style="width:90px" /></label>
           <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
-            <input type="checkbox" id="scanInjuries" checked /> Inkludera skade-bumps (ESPN)
+            <input type="checkbox" id="scanInjuries" checked /> Skade-bumps (ESPN)
+          </label>
+          <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
+            <input type="checkbox" id="hideExtremeEv" checked onchange="renderBets()" /> Dölj extremt EV (&ge; 20%)
           </label>
         </div>
         <div class="row">
-          <button class="primary" onclick="runScan('unibet')">Hämta Unibet SE live (gratis)</button>
-          <button onclick="runScan('csv')">Skanna CSV (data/odds_input.csv)</button>
-          <button onclick="runScan('odds-api-io')" id="btnOddsApiIo">Hämta via Odds-API.io</button>
-          <button onclick="runScan('odds-api')" id="btnOddsApi">Hämta via The Odds API</button>
+          <button class="primary" id="btnUnibetScan" onclick="runScan('unibet')">Hämta &amp; skanna Unibet SE live</button>
+          <input id="betSearch" placeholder="Filtrera spelare eller lag..." oninput="renderBets()" style="width:210px" />
+          <select id="marketFilter" onchange="renderBets()">
+            <option value="">Alla marknader</option>
+            <option>PTS</option><option>REB</option><option>AST</option>
+            <option>PRA</option><option>PR</option><option>PA</option><option>RA</option>
+          </select>
         </div>
         <div class="note" id="scanMeta">
-          Tips: <strong>Unibet Sverige</strong> hämtas direkt och gratis via Kambi:s publika feed (alla 7 marknader: PTS, REB, AST, PRA, PR, PA, RA).
-          Bet365, Betsson och BetMGM lägger du antingen in i tabellen nedan / CSV, eller via <code>ODDS_API_IO_KEY</code> / <code>ODDS_API_KEY</code> i <code>.env</code>.
+          Hämtar alla 7 marknader direkt från <strong>Unibet Sverige</strong> (<code>PTS, REB, AST, PRA, PR, PA, RA</code>) — helt gratis!
         </div>
       </div>
 
       <div class="card">
-        <h2>Snabbinmatning / jämförelse av dina 4 bolag</h2>
-        <div class="row">
-          <label>Spelare<input list="playersList" id="qPlayer" placeholder="Nikola Jokic" style="width:170px" /></label>
-          <label>Motst.<input id="qOpp" placeholder="PHX" maxlength="3" style="width:70px; text-transform:uppercase" /></label>
-          <label>H/B<select id="qHome"><option value="1">Hemma</option><option value="0">Borta</option></select></label>
-          <label>Marknad
-            <select id="qMarket">
-              <option>PRA</option><option>PTS</option><option>REB</option><option>AST</option>
-              <option>PR</option><option>PA</option><option>RA</option>
-            </select>
-          </label>
-          <label>Lina<input type="number" step="0.5" id="qLine" placeholder="49.5" style="width:80px" /></label>
-          <label>Bolag
-            <select id="qBook">
-              <option>Bet365</option><option>Betsson</option><option>Unibet</option><option>BetMGM</option>
-            </select>
-          </label>
-          <label>Över<input type="number" step="0.01" id="qOver" placeholder="1.90" style="width:80px" /></label>
-          <label>Under<input type="number" step="0.01" id="qUnder" placeholder="1.85" style="width:80px" /></label>
-          <button onclick="addInlineQuote()">+ Lägg till</button>
-          <button class="green" onclick="scanInlineQuotes()">Skanna listan</button>
-        </div>
-        <div id="inlineQuotesBox" class="note">Inga manuella rader tillagda ännu.</div>
-      </div>
-
-      <div class="card">
-        <h2>Hittade +EV-spel</h2>
+        <h2>Hittade +EV-spel på Unibet SE</h2>
         <div style="overflow-x:auto;">
           <table>
             <thead>
               <tr>
-                <th>Spelare</th><th>Match</th><th>Marknad</th><th>Spel</th><th>Bästa bolag</th>
-                <th class="num">Odds</th><th class="num">Fair</th><th class="num">Snitt</th>
+                <th>Spelare</th><th>Match</th><th>Marknad</th><th>Spel</th>
+                <th class="num">Unibet</th><th class="num">Fair</th><th class="num">Snitt</th>
                 <th class="num">P(vinst)</th><th class="num">EV%</th><th class="num">Insats</th><th>Åtgärd</th>
               </tr>
             </thead>
-            <tbody id="betsBody"><tr><td colspan="12" class="note">Klicka på "Hämta Unibet SE live" eller "Skanna CSV" för att leta spelvärde.</td></tr></tbody>
+            <tbody id="betsBody"><tr><td colspan="11" class="note">Klicka på <strong>Hämta &amp; skanna Unibet SE live</strong> för att se dagens spelvärde.</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -255,10 +234,7 @@
           <button class="primary" onclick="runProjection()">Projicera</button>
         </div>
         <div class="row">
-          <label>Bet365 odds<input type="number" step="0.01" id="oBet365" placeholder="1.86" style="width:95px" /></label>
-          <label>Betsson odds<input type="number" step="0.01" id="oBetsson" placeholder="1.92" style="width:95px" /></label>
-          <label>Unibet odds<input type="number" step="0.01" id="oUnibet" placeholder="1.88" style="width:95px" /></label>
-          <label>BetMGM odds<input type="number" step="0.01" id="oBetMGM" placeholder="1.95" style="width:95px" /></label>
+          <label>Unibet odds<input type="number" step="0.01" id="oUnibet" placeholder="1.90" style="width:110px" /></label>
           <label>Sida<select id="pSide"><option value="over">Över</option><option value="under">Under</option></select></label>
         </div>
         <div id="projAbsentBox" class="note"></div>
@@ -310,7 +286,7 @@
   <script>
     let allInjuries = [];
     let allPlayers = [];
-    let inlineQuotes = [];
+    let lastScannedBets = [];
 
     function toast(msg) {
       const el = document.getElementById("toast");
@@ -333,9 +309,7 @@
     async function loadStatus() {
       const s = await (await fetch("/api/status")).json();
       document.getElementById("statusLine").textContent =
-        `Data: ${s.game_log_rows.toLocaleString()} rader (${s.seasons.join(", ") || "ingen"}) • ${s.positions_cached} positioner (DvP) • Unibet SE live: PÅ • Odds-API.io: ${s.has_odds_api_io_key ? "PÅ" : "ingen nyckel"} • The Odds API: ${s.has_odds_api_key ? "PÅ" : "ingen nyckel"}`;
-      document.getElementById("btnOddsApiIo").disabled = !s.has_odds_api_io_key;
-      document.getElementById("btnOddsApi").disabled = !s.has_odds_api_key;
+        `Data: ${s.game_log_rows.toLocaleString()} rader (${s.seasons.join(", ") || "ingen"}) • ${s.positions_cached} positioner (DvP) • Spelbolag: Unibet SE (live & gratis)`;
     }
 
     async function loadPlayers() {
@@ -388,82 +362,68 @@
         }).join("") + `</tbody></table>`;
     }
 
-    function addInlineQuote() {
-      const player_name = document.getElementById("qPlayer").value.trim();
-      const opp_abbr = document.getElementById("qOpp").value.trim().toUpperCase();
-      const line = parseFloat(document.getElementById("qLine").value);
-      const over_odds = parseFloat(document.getElementById("qOver").value) || null;
-      const under_odds = parseFloat(document.getElementById("qUnder").value) || null;
-      if (!player_name || !opp_abbr || isNaN(line) || (!over_odds && !under_odds)) {
-        toast("Fyll i spelare, motståndare, lina och minst ett odds."); return;
-      }
-      inlineQuotes.push({
-        player_name, opp_abbr,
-        is_home: parseInt(document.getElementById("qHome").value, 10),
-        market: document.getElementById("qMarket").value,
-        line, bookmaker: document.getElementById("qBook").value, over_odds, under_odds,
+    function renderBets() {
+      const tbody = document.getElementById("betsBody");
+      const q = (document.getElementById("betSearch").value || "").trim().toLowerCase();
+      const mf = document.getElementById("marketFilter").value || "";
+      const hideExt = document.getElementById("hideExtremeEv").checked;
+      const filtered = lastScannedBets.filter(b => {
+        if (hideExt && b.ev_pct_display >= 20) return false;
+        if (mf && b.market !== mf) return false;
+        if (q && !b.player_name.toLowerCase().includes(q) && !b.team.toLowerCase().includes(q) && !b.opp.toLowerCase().includes(q)) return false;
+        return true;
       });
-      renderInlineQuotes();
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="11" class="note">Inga +EV-spel matchar nuvarande filter.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = filtered.map(b => {
+        const evBadge = b.ev_pct_display >= 20
+          ? `<span class="pill warn" title="Mycket högt EV — dubbelkolla startfemma och skador!">⚠ +${b.ev_pct_display.toFixed(1)}%</span>`
+          : `<span class="pill ev">+${b.ev_pct_display.toFixed(1)}%</span>`;
+        return `
+        <tr>
+          <td><strong>${b.player_name}</strong></td>
+          <td>${b.team}/${b.opp}</td>
+          <td>${b.market}</td>
+          <td>${b.side} ${b.line.toFixed(1)}</td>
+          <td class="num"><strong>${b.best_odds.toFixed(2)}</strong></td>
+          <td class="num">${b.fair_odds.toFixed(2)}</td>
+          <td class="num">${b.model_mean.toFixed(1)}</td>
+          <td class="num">${b.model_prob_pct.toFixed(1)}%</td>
+          <td class="num">${evBadge}</td>
+          <td class="num">${b.suggested_stake.toFixed(0)} kr</td>
+          <td><button class="sm green" onclick='quickLogBet(${JSON.stringify(b)})'>Logga</button></td>
+        </tr>`;
+      }).join("");
     }
 
-    function renderInlineQuotes() {
-      const box = document.getElementById("inlineQuotesBox");
-      if (!inlineQuotes.length) { box.innerHTML = "Inga manuella rader tillagda ännu."; return; }
-      box.innerHTML = inlineQuotes.map((q, idx) =>
-        `<span class="chip">${q.player_name} (${q.opp_abbr}) ${q.market} ${q.line} • ${q.bookmaker} ${q.over_odds ?? "-"}/${q.under_odds ?? "-"} <button class="sm" onclick="inlineQuotes.splice(${idx},1);renderInlineQuotes()">×</button></span>`
-      ).join(" ");
-    }
-
-    async function scanInlineQuotes() {
-      if (!inlineQuotes.length) { toast("Lägg till minst en rad först."); return; }
-      await runScan("inline", inlineQuotes);
-    }
-
-    async function runScan(source, quotes = []) {
-      document.getElementById("scanMeta").textContent = `Skannar (${source})...`;
+    async function runScan(source) {
+      const btn = document.getElementById("btnUnibetScan");
+      btn.disabled = true; btn.textContent = "Skannar Unibet SE...";
+      document.getElementById("scanMeta").textContent = "Hämtar live-odds från Unibet SE och simulerar...";
       const body = {
         source,
-        quotes,
         with_injuries: document.getElementById("scanInjuries").checked,
         bankroll: parseFloat(document.getElementById("scanBankroll").value) || 10000,
         kelly_fraction: parseFloat(document.getElementById("scanKelly").value) || 0.25,
-        min_ev_pct: (parseFloat(document.getElementById("scanMinEv").value) || 3.0) / 100.0,
+        min_ev_pct: (parseFloat(document.getElementById("scanMinEv").value) || 4.0) / 100.0,
       };
       try {
         const res = await fetch("/api/scan", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || "Skanningsfel");
+        lastScannedBets = d.bets || [];
         document.getElementById("scanMeta").textContent =
-          `Källa: ${d.meta.source} • Oddsrader: ${d.quotes_count} • +EV-spel: ${d.bets.length}` +
-          (d.meta.injuries_loaded ? ` • Skaderapport: ${d.meta.injuries_loaded} Out-spelare` : "");
-        const tbody = document.getElementById("betsBody");
-        if (!d.bets.length) {
-          tbody.innerHTML = `<tr><td colspan="12" class="note">Inga +EV-spel över tröskeln just nu.</td></tr>`;
-          return;
-        }
-        tbody.innerHTML = d.bets.map(b => {
-          const evBadge = b.ev_pct_display >= 20
-            ? `<span class="pill warn" title="Mycket högt EV — dubbelkolla startfemma och skador!">⚠ +${b.ev_pct_display.toFixed(1)}%</span>`
-            : `<span class="pill ev">+${b.ev_pct_display.toFixed(1)}%</span>`;
-          return `
-          <tr>
-            <td><strong>${b.player_name}</strong></td>
-            <td>${b.team}/${b.opp}</td>
-            <td>${b.market}</td>
-            <td>${b.side} ${b.line.toFixed(1)}</td>
-            <td><span class="pill info">${b.best_book}</span></td>
-            <td class="num"><strong>${b.best_odds.toFixed(2)}</strong></td>
-            <td class="num">${b.fair_odds.toFixed(2)}</td>
-            <td class="num">${b.model_mean.toFixed(1)}</td>
-            <td class="num">${b.model_prob_pct.toFixed(1)}%</td>
-            <td class="num">${evBadge}</td>
-            <td class="num">${b.suggested_stake.toFixed(0)} kr</td>
-            <td><button class="sm green" onclick='quickLogBet(${JSON.stringify(b)})'>Logga</button></td>
-          </tr>`;
-        }).join("");
+          `Unibet SE live • ${d.quotes_count} oddsrader • ${lastScannedBets.length} +EV-träffar` +
+          (d.meta.injuries_loaded ? ` • Skaderapport: ${d.meta.injuries_loaded} Out-spelare` : "") +
+          (d.meta.cached ? " • (cachad)" : "");
+        renderBets();
       } catch (e) {
         document.getElementById("scanMeta").textContent = "Fel: " + e.message;
         toast("Fel: " + e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = "Hämta & skanna Unibet SE live";
       }
     }
 
@@ -490,10 +450,8 @@
       const teamOut = pMatch ? allInjuries.filter(i => i.team_abbr === pMatch.team_abbr && i.status.toLowerCase() === "out").map(i => i.player_name) : [];
 
       const book_odds = {};
-      [["Bet365", "oBet365"], ["Betsson", "oBetsson"], ["Unibet", "oUnibet"], ["BetMGM", "oBetMGM"]].forEach(([bk, id]) => {
-        const v = parseFloat(document.getElementById(id).value);
-        if (!isNaN(v) && v > 1.0) book_odds[bk] = v;
-      });
+      const uVal = parseFloat(document.getElementById("oUnibet").value);
+      if (!isNaN(uVal) && uVal > 1.0) book_odds["Unibet"] = uVal;
       const minVal = parseFloat(document.getElementById("pMin").value);
       const lineVal = parseFloat(document.getElementById("pLine").value);
       const body = {

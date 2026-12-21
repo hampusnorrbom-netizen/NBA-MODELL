@@ -16,10 +16,16 @@ from .config import (
     SHARP_REFERENCE_BOOKS,
     SUPPORTED_BOOKMAKERS,
     normalize_bookmaker,
+    normalize_player_name,
 )
-from .features import compute_defense_vs_position, compute_team_context, estimate_league_rate_correlation
+from .features import (
+    build_player_history_summary,
+    compute_defense_vs_position,
+    compute_team_context,
+    estimate_league_rate_correlation,
+)
 from .live_context import estimate_absence_adjustment
-from .model import project_player
+from .model import simulate_player_game
 
 
 @dataclass
@@ -121,27 +127,19 @@ def scan_for_value(
         return [], ["Inga oddsrader att skanna."]
 
     gdate = pd.Timestamp(game_date)
-    logs = game_logs.copy()
-    logs["game_date"] = pd.to_datetime(logs["game_date"])
+    logs = game_logs if pd.api.types.is_datetime64_any_dtype(game_logs["game_date"]) else game_logs.assign(game_date=pd.to_datetime(game_logs["game_date"]))
     team_ctx = compute_team_context(logs, as_of_date=gdate)
     league_corr = estimate_league_rate_correlation(logs, as_of_date=gdate)
     dvp_ctx = compute_defense_vs_position(logs, pos_map=pos_map, as_of_date=gdate) if pos_map else None
 
-    # Slå upp spelarens senaste lag för automatisk skade-bump
-    latest_team_map = (
-        logs.sort_values("game_date")
-        .groupby(logs["player_name"].str.lower())["team_abbr"]
-        .last()
-        .to_dict()
-    )
-    from .config import normalize_player_name
-
-    latest_team_norm = (
-        logs.sort_values("game_date")
-        .groupby(logs["player_name"].map(normalize_player_name))["team_abbr"]
-        .last()
-        .to_dict()
-    )
+    # Förberäkna normaliserat spelarnamn och grupperade spelarloggar EN gång (10x snabbare i molnet!)
+    unique_names = logs["player_name"].dropna().unique()
+    name_lookup = {nm: normalize_player_name(nm) for nm in unique_names}
+    norm_series = logs["player_name"].map(name_lookup)
+    by_player_norm: dict[str, pd.DataFrame] = {k: g for k, g in logs.groupby(norm_series, sort=False)}
+    latest_team_norm: dict[str, str] = {
+        k: str(g.sort_values("game_date")["team_abbr"].iloc[-1]) for k, g in by_player_norm.items() if not g.empty
+    }
 
     df = odds_df.copy()
     df["bookmaker"] = df["bookmaker"].apply(normalize_bookmaker)
@@ -162,42 +160,53 @@ def scan_for_value(
         usage_raw = first.get("usage_bump")
         usage_bump = float(usage_raw) if pd.notna(usage_raw) and str(usage_raw).strip() != "" else 1.0
 
-        cache_key = (str(player_name).lower(), opp_abbr, is_home, min_override, usage_bump)
+        p_key = normalize_player_name(str(player_name))
+        cache_key = (p_key, opp_abbr, is_home, min_override, usage_bump)
         if cache_key not in projection_cache:
-            inj_adj = None
-            if out_by_team:
-                p_team = latest_team_norm.get(normalize_player_name(str(player_name))) or latest_team_map.get(
-                    str(player_name).lower(), ""
-                )
-                absent = out_by_team.get(p_team, [])
-                if absent:
-                    inj_adj = estimate_absence_adjustment(
-                        game_logs=logs,
-                        player_name=str(player_name),
-                        team_abbr=p_team,
-                        absent_teammates=absent,
-                        as_of_date=gdate,
+            player_df = by_player_norm.get(p_key)
+            if player_df is None:
+                # Fallback substring-match bara om exakt namn saknas
+                matches = [k for k in by_player_norm if p_key in k]
+                if len(matches) == 1:
+                    player_df = by_player_norm[matches[0]]
+                    p_key = matches[0]
+                elif len(matches) > 1:
+                    warnings.append(f"Flertydigt spelarnamn {player_name!r}")
+                    player_df = None
+
+            proj = None
+            if player_df is not None:
+                summary = build_player_history_summary(player_df, game_date=gdate)
+                if summary is not None:
+                    inj_adj = None
+                    if out_by_team:
+                        p_team = latest_team_norm.get(p_key, "")
+                        absent = out_by_team.get(p_team, [])
+                        if absent:
+                            team_only = logs[logs["team_abbr"] == p_team]
+                            inj_adj = estimate_absence_adjustment(
+                                game_logs=team_only,
+                                player_name=summary["player_name"],
+                                team_abbr=p_team,
+                                absent_teammates=absent,
+                                as_of_date=gdate,
+                            )
+                    pg = pos_map.get(summary["player_id"], "F") if pos_map else "F"
+                    proj = simulate_player_game(
+                        summary=summary,
+                        opp_abbr=opp_abbr,
+                        game_date=gdate.strftime("%Y-%m-%d"),
+                        is_home=is_home,
+                        team_context=team_ctx,
+                        league_corr=league_corr,
+                        n_sims=n_sims,
+                        seed=seed,
+                        minutes_override=min_override,
+                        usage_bump=usage_bump,
+                        pos_group=pg,
+                        dvp_context=dvp_ctx,
+                        injury_adjustment=inj_adj,
                     )
-            try:
-                proj = project_player(
-                    game_logs=logs,
-                    player_name=str(player_name),
-                    opp_abbr=opp_abbr,
-                    game_date=gdate,
-                    is_home=is_home,
-                    n_sims=n_sims,
-                    seed=seed,
-                    minutes_override=min_override,
-                    usage_bump=usage_bump,
-                    team_context=team_ctx,
-                    league_corr=league_corr,
-                    pos_map=pos_map,
-                    dvp_context=dvp_ctx,
-                    injury_adjustment=inj_adj,
-                )
-            except ValueError as exc:
-                warnings.append(str(exc))
-                proj = None
             projection_cache[cache_key] = proj
 
         proj = projection_cache[cache_key]
