@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NBA Betting-modell (+EV)</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #171a23;
+      --border: #262b38;
+      --text: #e6e9f2;
+      --muted: #8b93a7;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      background: #12151e;
+    }
+    header h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+    .status-line { color: var(--muted); font-size: 12px; }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      padding: 12px 24px 0;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .tab {
+      background: none;
+      border: none;
+      color: var(--muted);
+      padding: 10px 14px;
+      font-size: 14px;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+    }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+    main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .card h2 { margin: 0 0 10px; font-size: 15px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 12px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select, button {
+      font-family: inherit;
+      font-size: 13px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0d1016;
+      color: var(--text);
+    }
+    button {
+      cursor: pointer;
+      background: #1f2633;
+      border-color: #323b4f;
+      font-weight: 500;
+    }
+    button.primary { background: var(--accent); color: #06121b; border-color: var(--accent); font-weight: 600; }
+    button.green { background: var(--green); color: #06210f; border-color: var(--green); font-weight: 600; }
+    button.sm { padding: 4px 8px; font-size: 12px; }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #232a3a;
+    }
+    .pill.out { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .pill.dtd { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+    .pill.ev { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .pill.warn { background: rgba(245, 158, 11, 0.22); color: #fde68a; }
+    .pill.info { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+    footer {
+      max-width: 1280px; margin: 0 auto; padding: 14px 24px 36px;
+      color: var(--muted); font-size: 12px; border-top: 1px solid var(--border);
+    }
+    @media (max-width: 700px) {
+      header, .tabs, main { padding-left: 14px; padding-right: 14px; }
+      th, td { padding: 6px 6px; font-size: 12px; }
+    }
+    .kpi { background: #11151d; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .kpi .lbl { color: var(--muted); font-size: 11px; }
+    .kpi .val { font-size: 20px; font-weight: 700; margin-top: 2px; }
+    .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px;
+      background: #1e293b; border: 1px solid var(--accent);
+      padding: 10px 14px; border-radius: 8px; font-size: 13px;
+      display: none; max-width: 380px; z-index: 99;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      background: #11151d; border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>NBA Betting-modell (+EV)</h1>
+      <div class="status-line" id="statusLine">Laddar status...</div>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button onclick="syncData()" id="btnSync">Synka 2025-26/2026-27 & positioner</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="scan">Odds-skanner (+EV)</button>
+    <button class="tab" data-tab="slate">Dagens matcher & skador</button>
+    <button class="tab" data-tab="player">Spelarprojektion</button>
+    <button class="tab" data-tab="backtest">Backtest & Spel-logg</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: SCANNER -->
+    <section class="panel active" id="panel-scan">
+      <div class="card">
+        <h2>Hämta & skanna spelvärde (Bet365, Betsson, Unibet, BetMGM)</h2>
+        <div class="row">
+          <label>Bankrulle (kr)<input type="number" id="scanBankroll" value="10000" step="500" style="width:120px" /></label>
+          <label>Kelly-fraktion<input type="number" id="scanKelly" value="0.25" step="0.05" min="0.05" max="1" style="width:95px" /></label>
+          <label>Min EV (%)<input type="number" id="scanMinEv" value="3.0" step="0.5" style="width:90px" /></label>
+          <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
+            <input type="checkbox" id="scanInjuries" checked /> Inkludera skade-bumps (ESPN)
+          </label>
+        </div>
+        <div class="row">
+          <button class="primary" onclick="runScan('unibet')">Hämta Unibet SE live (gratis)</button>
+          <button onclick="runScan('csv')">Skanna CSV (data/odds_input.csv)</button>
+          <button onclick="runScan('odds-api-io')" id="btnOddsApiIo">Hämta via Odds-API.io</button>
+          <button onclick="runScan('odds-api')" id="btnOddsApi">Hämta via The Odds API</button>
+        </div>
+        <div class="note" id="scanMeta">
+          Tips: <strong>Unibet Sverige</strong> hämtas direkt och gratis via Kambi:s publika feed (alla 7 marknader: PTS, REB, AST, PRA, PR, PA, RA).
+          Bet365, Betsson och BetMGM lägger du antingen in i tabellen nedan / CSV, eller via <code>ODDS_API_IO_KEY</code> / <code>ODDS_API_KEY</code> i <code>.env</code>.
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Snabbinmatning / jämförelse av dina 4 bolag</h2>
+        <div class="row">
+          <label>Spelare<input list="playersList" id="qPlayer" placeholder="Nikola Jokic" style="width:170px" /></label>
+          <label>Motst.<input id="qOpp" placeholder="PHX" maxlength="3" style="width:70px; text-transform:uppercase" /></label>
+          <label>H/B<select id="qHome"><option value="1">Hemma</option><option value="0">Borta</option></select></label>
+          <label>Marknad
+            <select id="qMarket">
+              <option>PRA</option><option>PTS</option><option>REB</option><option>AST</option>
+              <option>PR</option><option>PA</option><option>RA</option>
+            </select>
+          </label>
+          <label>Lina<input type="number" step="0.5" id="qLine" placeholder="49.5" style="width:80px" /></label>
+          <label>Bolag
+            <select id="qBook">
+              <option>Bet365</option><option>Betsson</option><option>Unibet</option><option>BetMGM</option>
+            </select>
+          </label>
+          <label>Över<input type="number" step="0.01" id="qOver" placeholder="1.90" style="width:80px" /></label>
+          <label>Under<input type="number" step="0.01" id="qUnder" placeholder="1.85" style="width:80px" /></label>
+          <button onclick="addInlineQuote()">+ Lägg till</button>
+          <button class="green" onclick="scanInlineQuotes()">Skanna listan</button>
+        </div>
+        <div id="inlineQuotesBox" class="note">Inga manuella rader tillagda ännu.</div>
+      </div>
+
+      <div class="card">
+        <h2>Hittade +EV-spel</h2>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Spelare</th><th>Match</th><th>Marknad</th><th>Spel</th><th>Bästa bolag</th>
+                <th class="num">Odds</th><th class="num">Fair</th><th class="num">Snitt</th>
+                <th class="num">P(vinst)</th><th class="num">EV%</th><th class="num">Insats</th><th>Åtgärd</th>
+              </tr>
+            </thead>
+            <tbody id="betsBody"><tr><td colspan="12" class="note">Klicka på "Hämta Unibet SE live" eller "Skanna CSV" för att leta spelvärde.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SLATE & INJURIES -->
+    <section class="panel" id="panel-slate">
+      <div class="row">
+        <button class="primary" onclick="loadSlate()">Uppdatera dagens matcher & skador</button>
+        <span class="note" id="slateStatus"></span>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h2>Dagens / kommande NBA-matcher</h2>
+          <div id="gamesBox" class="note">Klicka för att ladda...</div>
+        </div>
+        <div class="card">
+          <h2>Aktuell skaderapport (Out / Day-To-Day)</h2>
+          <input id="injFilter" placeholder="Filtrera lag eller spelare..." oninput="renderInjuries()" style="width:100%; margin-bottom:10px" />
+          <div style="max-height:480px; overflow-y:auto;" id="injuriesBox" class="note">Klicka för att ladda...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PLAYER PROJECTION -->
+    <section class="panel" id="panel-player">
+      <div class="card">
+        <h2>Spelarprojektion (med DvP + skade-bumps)</h2>
+        <div class="row">
+          <label>Spelare<input list="playersList" id="pName" placeholder="Nikola Jokic" style="width:200px" /></label>
+          <label>Motståndare<input id="pOpp" placeholder="PHX" maxlength="3" style="width:80px; text-transform:uppercase" /></label>
+          <label>Arena<select id="pHome"><option value="1">Hemma</option><option value="0">Borta</option></select></label>
+          <label>Man. minuter<input type="number" step="0.5" id="pMin" placeholder="auto" style="width:90px" /></label>
+          <label>Usage-faktor<input type="number" step="0.02" id="pUsage" value="1.00" style="width:90px" /></label>
+          <label>Marknad
+            <select id="pMarket">
+              <option>PRA</option><option>PTS</option><option>REB</option><option>AST</option>
+              <option>PR</option><option>PA</option><option>RA</option>
+            </select>
+          </label>
+          <label>Lina<input type="number" step="0.5" id="pLine" placeholder="49.5" style="width:85px" /></label>
+          <button class="primary" onclick="runProjection()">Projicera</button>
+        </div>
+        <div class="row">
+          <label>Bet365 odds<input type="number" step="0.01" id="oBet365" placeholder="1.86" style="width:95px" /></label>
+          <label>Betsson odds<input type="number" step="0.01" id="oBetsson" placeholder="1.92" style="width:95px" /></label>
+          <label>Unibet odds<input type="number" step="0.01" id="oUnibet" placeholder="1.88" style="width:95px" /></label>
+          <label>BetMGM odds<input type="number" step="0.01" id="oBetMGM" placeholder="1.95" style="width:95px" /></label>
+          <label>Sida<select id="pSide"><option value="over">Över</option><option value="under">Under</option></select></label>
+        </div>
+        <div id="projAbsentBox" class="note"></div>
+      </div>
+
+      <div id="projResult"></div>
+    </section>
+
+    <!-- TAB 4: BACKTEST & TRACKED BETS -->
+    <section class="panel" id="panel-backtest">
+      <div class="card">
+        <h2>Walk-forward backtest (noll dataläckage)</h2>
+        <div class="row">
+          <label>Antal speldagar<input type="number" id="btDays" value="15" style="width:90px" /></label>
+          <label>Spelare/dag<input type="number" id="btPlayers" value="40" style="width:90px" /></label>
+          <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
+            <input type="checkbox" id="btDvp" checked /> Använd DvP (positionsspecifikt försvar)
+          </label>
+          <button class="primary" onclick="runBacktest()">Kör backtest</button>
+        </div>
+        <div id="btBox" class="note">Tryck på "Kör backtest" för att utvärdera modellen mot historiken i databasen.</div>
+      </div>
+
+      <div class="card">
+        <h2>Loggade spel, ROI & CLV</h2>
+        <div class="grid-4" id="betSummaryKpis" style="margin-bottom:14px;"></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th><th>Datum</th><th>Spelare</th><th>Marknad</th><th>Spel</th><th>Bolag</th>
+                <th class="num">Odds</th><th class="num">Stäng.</th><th class="num">Insats</th><th>Utfall</th><th class="num">V/F</th><th>Rätta</th>
+              </tr>
+            </thead>
+            <tbody id="trackedBody"><tr><td colspan="12" class="note">Laddar...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <datalist id="playersList"></datalist>
+  <footer>
+    NBA Betting-modell (+EV) • Modellbaserade uppskattningar — ingen garanti för vinst. Spela ansvarsfullt (18+, Stödlinjen.se).
+    Tips: Spel markerade med <strong>⚠ Kolla lineup</strong> (EV &ge; 20%) beror ofta på sena skador eller ändrade minuter.
+  </footer>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let allInjuries = [];
+    let allPlayers = [];
+    let inlineQuotes = [];
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      setTimeout(() => el.style.display = "none", 4200);
+    }
+
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("panel-" + btn.dataset.tab).classList.add("active");
+        if (btn.dataset.tab === "slate" && !allInjuries.length) loadSlate();
+        if (btn.dataset.tab === "backtest") loadTrackedBets();
+      });
+    });
+
+    async function loadStatus() {
+      const s = await (await fetch("/api/status")).json();
+      document.getElementById("statusLine").textContent =
+        `Data: ${s.game_log_rows.toLocaleString()} rader (${s.seasons.join(", ") || "ingen"}) • ${s.positions_cached} positioner (DvP) • Unibet SE live: PÅ • Odds-API.io: ${s.has_odds_api_io_key ? "PÅ" : "ingen nyckel"} • The Odds API: ${s.has_odds_api_key ? "PÅ" : "ingen nyckel"}`;
+      document.getElementById("btnOddsApiIo").disabled = !s.has_odds_api_io_key;
+      document.getElementById("btnOddsApi").disabled = !s.has_odds_api_key;
+    }
+
+    async function loadPlayers() {
+      const d = await (await fetch("/api/players")).json();
+      allPlayers = d.players || [];
+      const dl = document.getElementById("playersList");
+      dl.innerHTML = allPlayers.map(p => `<option value="${p.player_name}">${p.team_abbr} (${p.pos_group}, ${p.avg_min} min)</option>`).join("");
+    }
+
+    async function syncData() {
+      const btn = document.getElementById("btnSync");
+      btn.disabled = true; btn.textContent = "Synkar...";
+      try {
+        const res = await fetch("/api/sync", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({include_previous: true}) });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || "Synkfel");
+        toast(`Synk klar! Positioner: ${d.positions_synced}. Säsonger: ${JSON.stringify(d.seasons_synced)}`);
+        await loadStatus(); await loadPlayers();
+      } catch (e) { toast("Fel: " + e.message); }
+      finally { btn.disabled = false; btn.textContent = "Synka 2025-26/2026-27 & positioner"; }
+    }
+
+    async function loadSlate() {
+      document.getElementById("slateStatus").textContent = "Hämtar matcher & skaderapport...";
+      try {
+        const d = await (await fetch("/api/live/slate")).json();
+        allInjuries = d.injuries || [];
+        const gbox = document.getElementById("gamesBox");
+        if (!d.games.length) {
+          gbox.innerHTML = "Inga matcher hittades.";
+        } else {
+          gbox.innerHTML = `<table><thead><tr><th>Borta</th><th>Hemma</th><th>Datum</th><th>Status</th></tr></thead><tbody>` +
+            d.games.map(g => `<tr><td><strong>${g.away_team}</strong> (${g.away_name})</td><td><strong>${g.home_team}</strong> (${g.home_name})</td><td>${g.game_date}</td><td><span class="pill info">${g.status}</span></td></tr>`).join("") +
+            `</tbody></table>`;
+        }
+        renderInjuries();
+        document.getElementById("slateStatus").textContent = `${d.games.length} matcher • ${allInjuries.length} skaderader`;
+      } catch (e) { document.getElementById("slateStatus").textContent = "Fel: " + e.message; }
+    }
+
+    function renderInjuries() {
+      const f = (document.getElementById("injFilter").value || "").toLowerCase();
+      const filtered = allInjuries.filter(i => !f || i.team_abbr.toLowerCase().includes(f) || i.player_name.toLowerCase().includes(f));
+      const box = document.getElementById("injuriesBox");
+      if (!filtered.length) { box.innerHTML = "Inga träffar."; return; }
+      box.innerHTML = `<table><thead><tr><th>Lag</th><th>Spelare</th><th>Status</th><th>Info</th></tr></thead><tbody>` +
+        filtered.slice(0, 120).map(i => {
+          const cls = i.status.toLowerCase() === "out" ? "out" : "dtd";
+          return `<tr><td><strong>${i.team_abbr || "-"}</strong></td><td>${i.player_name}</td><td><span class="pill ${cls}">${i.status}</span></td><td style="font-size:11px;color:var(--muted)">${i.comment}</td></tr>`;
+        }).join("") + `</tbody></table>`;
+    }
+
+    function addInlineQuote() {
+      const player_name = document.getElementById("qPlayer").value.trim();
+      const opp_abbr = document.getElementById("qOpp").value.trim().toUpperCase();
+      const line = parseFloat(document.getElementById("qLine").value);
+      const over_odds = parseFloat(document.getElementById("qOver").value) || null;
+      const under_odds = parseFloat(document.getElementById("qUnder").value) || null;
+      if (!player_name || !opp_abbr || isNaN(line) || (!over_odds && !under_odds)) {
+        toast("Fyll i spelare, motståndare, lina och minst ett odds."); return;
+      }
+      inlineQuotes.push({
+        player_name, opp_abbr,
+        is_home: parseInt(document.getElementById("qHome").value, 10),
+        market: document.getElementById("qMarket").value,
+        line, bookmaker: document.getElementById("qBook").value, over_odds, under_odds,
+      });
+      renderInlineQuotes();
+    }
+
+    function renderInlineQuotes() {
+      const box = document.getElementById("inlineQuotesBox");
+      if (!inlineQuotes.length) { box.innerHTML = "Inga manuella rader tillagda ännu."; return; }
+      box.innerHTML = inlineQuotes.map((q, idx) =>
+        `<span class="chip">${q.player_name} (${q.opp_abbr}) ${q.market} ${q.line} • ${q.bookmaker} ${q.over_odds ?? "-"}/${q.under_odds ?? "-"} <button class="sm" onclick="inlineQuotes.splice(${idx},1);renderInlineQuotes()">×</button></span>`
+      ).join(" ");
+    }
+
+    async function scanInlineQuotes() {
+      if (!inlineQuotes.length) { toast("Lägg till minst en rad först."); return; }
+      await runScan("inline", inlineQuotes);
+    }
+
+    async function runScan(source, quotes = []) {
+      document.getElementById("scanMeta").textContent = `Skannar (${source})...`;
+      const body = {
+        source,
+        quotes,
+        with_injuries: document.getElementById("scanInjuries").checked,
+        bankroll: parseFloat(document.getElementById("scanBankroll").value) || 10000,
+        kelly_fraction: parseFloat(document.getElementById("scanKelly").value) || 0.25,
+        min_ev_pct: (parseFloat(document.getElementById("scanMinEv").value) || 3.0) / 100.0,
+      };
+      try {
+        const res = await fetch("/api/scan", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || "Skanningsfel");
+        document.getElementById("scanMeta").textContent =
+          `Källa: ${d.meta.source} • Oddsrader: ${d.quotes_count} • +EV-spel: ${d.bets.length}` +
+          (d.meta.injuries_loaded ? ` • Skaderapport: ${d.meta.injuries_loaded} Out-spelare` : "");
+        const tbody = document.getElementById("betsBody");
+        if (!d.bets.length) {
+          tbody.innerHTML = `<tr><td colspan="12" class="note">Inga +EV-spel över tröskeln just nu.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = d.bets.map(b => {
+          const evBadge = b.ev_pct_display >= 20
+            ? `<span class="pill warn" title="Mycket högt EV — dubbelkolla startfemma och skador!">⚠ +${b.ev_pct_display.toFixed(1)}%</span>`
+            : `<span class="pill ev">+${b.ev_pct_display.toFixed(1)}%</span>`;
+          return `
+          <tr>
+            <td><strong>${b.player_name}</strong></td>
+            <td>${b.team}/${b.opp}</td>
+            <td>${b.market}</td>
+            <td>${b.side} ${b.line.toFixed(1)}</td>
+            <td><span class="pill info">${b.best_book}</span></td>
+            <td class="num"><strong>${b.best_odds.toFixed(2)}</strong></td>
+            <td class="num">${b.fair_odds.toFixed(2)}</td>
+            <td class="num">${b.model_mean.toFixed(1)}</td>
+            <td class="num">${b.model_prob_pct.toFixed(1)}%</td>
+            <td class="num">${evBadge}</td>
+            <td class="num">${b.suggested_stake.toFixed(0)} kr</td>
+            <td><button class="sm green" onclick='quickLogBet(${JSON.stringify(b)})'>Logga</button></td>
+          </tr>`;
+        }).join("");
+      } catch (e) {
+        document.getElementById("scanMeta").textContent = "Fel: " + e.message;
+        toast("Fel: " + e.message);
+      }
+    }
+
+    async function quickLogBet(b) {
+      const res = await fetch("/api/bets", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          player_name: b.player_name, market: b.market, side: b.side.toLowerCase(),
+          line: b.line, bookmaker: b.best_book, odds: b.best_odds,
+          stake: b.suggested_stake || 100, model_prob: b.model_prob,
+        }),
+      });
+      if (res.ok) toast(`Loggade ${b.player_name} ${b.market} ${b.side} ${b.line} @ ${b.best_odds} (${b.best_book})`);
+    }
+
+    async function runProjection() {
+      const player_name = document.getElementById("pName").value.trim();
+      const opp_abbr = document.getElementById("pOpp").value.trim().toUpperCase();
+      if (!player_name || !opp_abbr) { toast("Ange spelare och motståndare."); return; }
+
+      // Plocka eventuella Out-lagkamrater om skaderapporten är laddad
+      const pMatch = allPlayers.find(p => p.player_name.toLowerCase().includes(player_name.toLowerCase()));
+      const teamOut = pMatch ? allInjuries.filter(i => i.team_abbr === pMatch.team_abbr && i.status.toLowerCase() === "out").map(i => i.player_name) : [];
+
+      const book_odds = {};
+      [["Bet365", "oBet365"], ["Betsson", "oBetsson"], ["Unibet", "oUnibet"], ["BetMGM", "oBetMGM"]].forEach(([bk, id]) => {
+        const v = parseFloat(document.getElementById(id).value);
+        if (!isNaN(v) && v > 1.0) book_odds[bk] = v;
+      });
+      const minVal = parseFloat(document.getElementById("pMin").value);
+      const lineVal = parseFloat(document.getElementById("pLine").value);
+      const body = {
+        player_name, opp_abbr,
+        is_home: parseInt(document.getElementById("pHome").value, 10),
+        minutes_override: isNaN(minVal) ? null : minVal,
+        usage_bump: parseFloat(document.getElementById("pUsage").value) || 1.0,
+        absent_teammates: teamOut,
+        market: document.getElementById("pMarket").value,
+        line: isNaN(lineVal) ? null : lineVal,
+        book_odds,
+        side: document.getElementById("pSide").value,
+      };
+      const res = await fetch("/api/project", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+      const d = await res.json();
+      if (!res.ok) { toast(d.detail || "Kunde inte projicera."); return; }
+
+      const notesHtml = d.injury_notes.length
+        ? `<div class="note" style="margin-top:8px;"><strong>Skadejusteringar:</strong><br>${d.injury_notes.join("<br>")}</div>`
+        : `<div class="note" style="margin-top:8px;">Inga aktiva skade-bumps (ladda fliken "Dagens matcher & skador" för automatiska ESPN-skador).</div>`;
+
+      const evHtml = d.ev_calc ? `
+        <div class="card">
+          <h2>EV-kalkylator: ${d.ev_calc.market} ${d.ev_calc.side} ${d.ev_calc.line}</h2>
+          <div class="grid-4" style="margin-bottom:10px;">
+            <div class="kpi"><div class="lbl">P(Över)</div><div class="val">${d.ev_calc.p_over}%</div></div>
+            <div class="kpi"><div class="lbl">Fair Över</div><div class="val">${d.ev_calc.fair_over}</div></div>
+            <div class="kpi"><div class="lbl">P(Under)</div><div class="val">${d.ev_calc.p_under}%</div></div>
+            <div class="kpi"><div class="lbl">Fair Under</div><div class="val">${d.ev_calc.fair_under}</div></div>
+          </div>
+          ${d.ev_calc.books.length ? `<table><thead><tr><th>Spelbolag</th><th class="num">Odds</th><th class="num">Implic.</th><th class="num">EV%</th><th class="num">0.25x Kelly</th></tr></thead><tbody>` +
+            d.ev_calc.books.map(b => `<tr><td><strong>${b.bookmaker}</strong></td><td class="num">${b.odds.toFixed(2)}</td><td class="num">${b.implied_prob}%</td><td class="num">${b.ev_pct >= 0 ? "+" : ""}${b.ev_pct}%</td><td class="num">${b.kelly_pct}%</td></tr>`).join("") + `</tbody></table>` : ""}
+        </div>` : "";
+
+      document.getElementById("projResult").innerHTML = `
+        <div class="card">
+          <h2>${d.player_name} (${d.team_abbr} ${d.is_home ? "vs" : "@"} ${d.opp_abbr}) — Pos: ${d.pos_group} • ${d.min_proj} min proj (${d.games_played} matcher)</h2>
+          <div class="note">DvP-faktorer mot ${d.pos_group}: PTS ${d.dvp_factors.PTS} • REB ${d.dvp_factors.REB} • AST ${d.dvp_factors.AST} • Pace ${d.dvp_factors.PACE}</div>
+          ${notesHtml}
+          <table style="margin-top:12px;">
+            <thead><tr><th>Marknad</th><th class="num">Snitt</th><th class="num">Std</th><th class="num">P25</th><th class="num">Median</th><th class="num">P75</th></tr></thead>
+            <tbody>${d.markets.map(m => `<tr><td><strong>${m.market}</strong></td><td class="num">${m.mean.toFixed(1)}</td><td class="num">${m.std.toFixed(1)}</td><td class="num">${m.p25.toFixed(1)}</td><td class="num">${m.median.toFixed(1)}</td><td class="num">${m.p75.toFixed(1)}</td></tr>`).join("")}</tbody>
+          </table>
+        </div>
+        ${evHtml}`;
+    }
+
+    async function runBacktest() {
+      const box = document.getElementById("btBox");
+      box.textContent = "Kör strikt walk-forward backtest...";
+      const days = document.getElementById("btDays").value;
+      const players = document.getElementById("btPlayers").value;
+      const dvp = document.getElementById("btDvp").checked;
+      const d = await (await fetch(`/api/backtest?days=${days}&max_players=${players}&use_dvp=${dvp}`)).json();
+      box.innerHTML = `<div class="note" style="margin-bottom:8px;">${d.n_obs} spelar-matcher • DvP: ${d.used_dvp ? "PÅ" : "AV"}</div>
+        <table><thead><tr><th>Marknad</th><th class="num">MAE</th><th class="num">RMSE</th><th class="num">Bias</th><th class="num">Brier</th><th class="num">LogLoss</th><th class="num">Snitt P(Ö)</th><th class="num">Faktisk Ö%</th></tr></thead><tbody>` +
+        d.metrics.map(m => `<tr><td><strong>${m.market}</strong></td><td class="num">${m.mae.toFixed(2)}</td><td class="num">${m.rmse.toFixed(2)}</td><td class="num">${m.bias >= 0 ? "+" : ""}${m.bias.toFixed(2)}</td><td class="num">${m.brier_score.toFixed(4)}</td><td class="num">${m.log_loss.toFixed(4)}</td><td class="num">${(m.avg_pred_over_prob*100).toFixed(1)}%</td><td class="num">${(m.actual_over_rate*100).toFixed(1)}%</td></tr>`).join("") +
+        `</tbody></table>`;
+    }
+
+    async function loadTrackedBets() {
+      const d = await (await fetch("/api/bets")).json();
+      const s = d.summary;
+      document.getElementById("betSummaryKpis").innerHTML = `
+        <div class="kpi"><div class="lbl">Loggade / rättade</div><div class="val">${s.total} / ${s.settled}</div></div>
+        <div class="kpi"><div class="lbl">Omsatt</div><div class="val">${s.staked} kr</div></div>
+        <div class="kpi"><div class="lbl">Resultat (ROI)</div><div class="val">${s.profit >= 0 ? "+" : ""}${s.profit} kr (${s.roi}%)</div></div>
+        <div class="kpi"><div class="lbl">Snitt CLV</div><div class="val">${s.clv !== null ? (s.clv >= 0 ? "+" : "") + s.clv + "%" : "-"}</div></div>`;
+      const body = document.getElementById("trackedBody");
+      if (!d.bets.length) { body.innerHTML = `<tr><td colspan="12" class="note">Inga loggade spel ännu.</td></tr>`; return; }
+      body.innerHTML = d.bets.map(b => `
+        <tr>
+          <td>${b.id}</td><td>${b.game_date}</td><td>${b.player_name}</td><td>${b.market}</td>
+          <td>${b.side} ${b.line}</td><td>${b.bookmaker}</td>
+          <td class="num">${b.odds.toFixed(2)}</td><td class="num">${b.closing_odds ? b.closing_odds.toFixed(2) : "-"}</td>
+          <td class="num">${b.stake} kr</td><td>${b.result.toUpperCase()}</td>
+          <td class="num">${b.profit !== null ? (b.profit >= 0 ? "+" : "") + b.profit : "-"}</td>
+          <td>${b.result === "pending" ? `<button class="sm" onclick="settlePrompt(${b.id})">Rätta</button>` : "-"}</td>
+        </tr>`).join("");
+    }
+
+    async function settlePrompt(id) {
+      const actual = parseFloat(prompt("Faktiskt spelarresultat (t.ex. 53):"));
+      if (isNaN(actual)) return;
+      const closingRaw = prompt("Stängningsodds (valfritt, för CLV):");
+      const closing = closingRaw ? parseFloat(closingRaw) : null;
+      await fetch(`/api/bets/${id}/settle`, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({actual_stat: actual, closing_odds: isNaN(closing) ? null : closing}) });
+      loadTrackedBets();
+    }
+
+    loadStatus();
+    loadPlayers();
+  </script>
+</body>
+</html>

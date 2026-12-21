@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: nba-modell
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 8000
+      # Lämna tom för öppen hemsida, eller sätt ett lösenord för bara dig och din kompis
+      - key: APP_PASSWORD
+        sync: false
+      - key: ODDS_API_KEY
+        sync: false
+      - key: ODDS_API_IO_KEY
+        sync: false
