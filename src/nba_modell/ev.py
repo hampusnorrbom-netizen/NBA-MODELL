@@ -49,9 +49,17 @@ class ValueBet:
     ev_pct: float
     kelly_pct: float
     suggested_stake: float
+    recommended_units: float
     books_compared: str
     min_proj: float
     games_played: int
+
+
+def kelly_to_units(kelly_pct: float, min_units: float = 0.5, max_units: float = 3.0) -> float:
+    """Omvandlar Kelly-andel (1u = 1% bankrulle) till rena 0.5u-steg mellan 0.5u och 3.0u."""
+    raw_units = kelly_pct * 100.0
+    rounded = round(raw_units * 2.0) / 2.0
+    return float(max(min_units, min(max_units, rounded)))
 
 
 def implied_probability(decimal_odds: float) -> float:
@@ -262,6 +270,8 @@ def scan_for_value(
                 f"{_format_book_label(str(r['bookmaker']))}:{float(r[col]):.2f}"
                 for _, r in valid.iterrows()
             )
+            rec_units = kelly_to_units(k_pct, min_units=0.5, max_units=3.0)
+            unit_value = bankroll * 0.01  # 1u = 1% av bankrullen
             results.append(
                 ValueBet(
                     player_name=proj.player_name,
@@ -282,7 +292,8 @@ def scan_for_value(
                     edge_pct=edge,
                     ev_pct=ev,
                     kelly_pct=k_pct,
-                    suggested_stake=round(bankroll * k_pct, 0),
+                    suggested_stake=round(unit_value * rec_units, 0),
+                    recommended_units=rec_units,
                     books_compared=compared,
                     min_proj=round(proj.min_proj, 1),
                     games_played=proj.games_played,
