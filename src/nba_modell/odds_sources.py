@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -296,7 +296,23 @@ def fetch_unibet_se_props(
         timeout=timeout,
     )
     resp.raise_for_status()
-    events_raw = resp.json().get("events", [])[:max_events]
+    events_raw = resp.json().get("events", [])
+
+    # Bara dagens/nattens omgång: matcher som startar inom 12 h efter nästa matchstart.
+    def _start_dt(item: dict) -> datetime | None:
+        ev = item.get("event", {})
+        if str(ev.get("state", "NOT_STARTED")).upper() != "NOT_STARTED":
+            return None
+        try:
+            return datetime.fromisoformat(str(ev.get("start", "")).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    starts = [d for d in (_start_dt(i) for i in events_raw) if d is not None]
+    if starts:
+        cutoff = min(starts) + timedelta(hours=12)
+        events_raw = [i for i in events_raw if (d := _start_dt(i)) is not None and d <= cutoff]
+    events_raw = events_raw[:max_events]
 
     rows_by_key: dict[tuple, dict] = {}
     events_with_props = 0
@@ -305,6 +321,9 @@ def fetch_unibet_se_props(
         ev = item.get("event", {})
         event_id = ev.get("id")
         if not event_id:
+            continue
+        # Bara pre-match (hoppa över live/avslutade matcher så listan inte hoppar av live-odds!)
+        if str(ev.get("state", "NOT_STARTED")).upper() != "NOT_STARTED":
             continue
         # Bara riktiga matcher (hoppa över långtidsspel/vinnarspel)
         home_name = str(ev.get("homeName", "")).strip()
@@ -344,6 +363,8 @@ def fetch_unibet_se_props(
         found_this_event = False
 
         for offer in offers:
+            if offer.get("suspended"):
+                continue
             label_raw = str(offer.get("criterion", {}).get("label", "")).strip().lower()
             market = KAMBI_PLAYER_PROP_MAP.get(label_raw)
             if not market:

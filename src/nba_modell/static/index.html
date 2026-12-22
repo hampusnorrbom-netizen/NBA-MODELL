@@ -303,6 +303,7 @@
     let allInjuries = [];
     let allPlayers = [];
     let lastScannedBets = [];
+    let prevBetMap = {};
 
     function toast(msg) {
       const el = document.getElementById("toast");
@@ -325,7 +326,7 @@
     async function loadStatus() {
       const s = await (await fetch("/api/status")).json();
       document.getElementById("statusLine").textContent =
-        `Data: ${s.game_log_rows.toLocaleString()} rader (${s.seasons.join(", ") || "ingen"}) • ${s.positions_cached} positioner (DvP) • Spelbolag: Unibet SE (auto-uppdateras var 3:e min)`;
+        `Data: ${s.game_log_rows.toLocaleString()} rader (${s.seasons.join(", ") || "ingen"}) • ${s.positions_cached} positioner (DvP) • Spelbolag: Unibet SE (auto-uppdateras var 10:e min)`;
     }
 
     async function loadPlayers() {
@@ -418,12 +419,23 @@
           : `<span class="pill ev">+${b.ev_pct_display.toFixed(1)}%</span>`;
         const rawNote = typeof b.raw_ev_pct_display === "number" ? `<div style="font-size:10px;color:var(--muted)">rå ${b.raw_ev_pct_display >= 0 ? "+" : ""}${b.raw_ev_pct_display.toFixed(1)}%</div>` : "";
         const roleBadge = b.is_starter ? `<span class="pill info" style="font-size:10px;padding:1px 5px">START</span>` : `<span class="pill" style="font-size:10px;padding:1px 5px">BÄNK</span>`;
+        const bKey = `${b.player_name}|${b.market}|${b.side}`;
+        const prev = prevBetMap[bKey];
+        let diffBadge = "";
+        if (Object.keys(prevBetMap).length > 0) {
+          if (!prev) {
+            diffBadge = ` <span class="pill ev" style="font-size:10px;padding:1px 5px">NY</span>`;
+          } else if (Math.abs(b.ev_pct_display - prev.ev) >= 0.4) {
+            const delta = b.ev_pct_display - prev.ev;
+            diffBadge = ` <span style="font-size:10px;color:var(--muted)">(${delta >= 0 ? "+" : ""}${delta.toFixed(1)}%)</span>`;
+          }
+        }
         const uColor = u >= 2.5 ? "var(--green)" : (u >= 1.5 ? "var(--accent)" : "var(--text)");
         return `
         <tr>
           <td><span class="pill ${gradeCls}">${grade}</span></td>
           <td>
-            <strong>${b.player_name}</strong> ${roleBadge}
+            <strong>${b.player_name}</strong> ${roleBadge}${diffBadge}
             <div style="font-size:11px;color:var(--muted);margin-top:2px;">${b.reasons || ""}</div>
           </td>
           <td>${b.team}/${b.opp}</td>
@@ -456,11 +468,21 @@
         const res = await fetch("/api/scan", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
         const d = await res.json();
         if (!res.ok) throw new Error(d.detail || "Skanningsfel");
-        lastScannedBets = d.bets || [];
+        const newBets = d.bets || [];
+        const newMap = {};
+        if (lastScannedBets.length) {
+          prevBetMap = {};
+          lastScannedBets.forEach(x => { prevBetMap[`${x.player_name}|${x.market}|${x.side}`] = { ev: x.ev_pct_display, odds: x.best_odds }; });
+        }
+        newBets.forEach(x => { newMap[`${x.player_name}|${x.market}|${x.side}`] = x; });
+        lastScannedBets = newBets;
+        const nowT = new Date();
+        const nextT = new Date(nowT.getTime() + 600000);
+        const fmt = dt => dt.toLocaleTimeString("sv-SE", {hour:"2-digit", minute:"2-digit"});
         document.getElementById("kpiRows").textContent = d.quotes_count;
         document.getElementById("scanMeta").textContent =
-          `Senast uppdaterad: ${new Date().toLocaleTimeString("sv-SE", {hour:"2-digit", minute:"2-digit"})} • Unibet SE live • ${d.quotes_count} rader` +
-          (d.meta.injuries_loaded ? ` • ${d.meta.injuries_loaded} Out-spelare inräknade` : "") +
+          `Senast skannad: ${fmt(nowT)} (nästa auto ${fmt(nextT)}) • Endast pre-match Unibet SE • ${d.quotes_count} rader` +
+          (d.meta.injuries_loaded ? ` • ${d.meta.injuries_loaded} Out / ${d.meta.dtd_loaded || 0} GTD` : "") +
           (d.meta.cached ? " • (cachad)" : "");
         renderBets();
       } catch (e) {
@@ -633,7 +655,7 @@
     setInterval(() => {
       runScan("unibet");
       loadSlate();
-    }, 180000);
+    }, 600000);
   </script>
 </body>
 </html>

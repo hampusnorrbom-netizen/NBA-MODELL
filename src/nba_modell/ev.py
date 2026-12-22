@@ -446,8 +446,8 @@ def scan_for_value(
                 )
             )
 
-    # Sortera på kvalitet (varningsflaggade sist, sedan högst justerat värde %)
-    results.sort(key=lambda x: (0 if not x.lineup_warning else 1, -x.ev_pct))
+    # Sortera alltid på högst justerat värde % — kasta aldrig bort ett spel bara för att oddset blev bättre!
+    results.sort(key=lambda x: -x.ev_pct)
 
     # Max N bästa spel per spelare (undviker att samma spelare tar 4 rader i tabellen!)
     if max_per_player is not None and max_per_player > 0:
