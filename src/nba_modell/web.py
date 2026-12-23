@@ -54,6 +54,7 @@ from .live_context import (
     auto_settle_pending_bets,
     estimate_absence_adjustment,
     fetch_injury_report,
+    fetch_current_slate,
     fetch_todays_games,
     group_dtd_players_by_team,
     group_out_players_by_team,
@@ -274,7 +275,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         games_data: list[dict] = []
         injuries_data: list[dict] = []
         try:
-            games = fetch_todays_games(target_date=date)
+            games = fetch_todays_games(target_date=date) if date else fetch_current_slate()
             games_data = [asdict(g) for g in games]
         except Exception as exc:
             errors.append(f"Kunde inte hämta matcher: {exc}")

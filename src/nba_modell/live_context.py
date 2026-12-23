@@ -115,6 +115,45 @@ def fetch_todays_games(
     return games
 
 
+def fetch_current_slate(timeout: int = 12) -> list[ScheduledGame]:
+    """Dagens/nattens omgång: ej färdigspelade matcher som startar inom 12 h efter nästa tip-off.
+
+    ESPN:s standard-scoreboard visar fortfarande gårdagens spelade matcher på svensk förmiddag,
+    så vi hämtar USA-datum för idag + imorgon och filtrerar bort `Final`.
+    """
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    today_et = datetime.now(ZoneInfo("America/New_York")).date()
+    by_id: dict[str, ScheduledGame] = {}
+    for d in (today_et - timedelta(days=1), today_et, today_et + timedelta(days=1)):
+        try:
+            for g in fetch_todays_games(target_date=d, timeout=timeout):
+                by_id[g.event_id] = g
+        except Exception:
+            continue
+
+    def _start(g: ScheduledGame):
+        try:
+            return datetime.fromisoformat(g.commence_utc.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    now = datetime.now(timezone.utc)
+    open_games = [
+        g for g in by_id.values()
+        if not g.status.strip().lower().startswith(("final", "postponed", "canceled", "cancelled"))
+        and _start(g) is not None
+        and _start(g) > now - timedelta(hours=4)
+    ]
+    upcoming = [_start(g) for g in open_games if _start(g) >= now]
+    if upcoming:
+        cutoff = min(upcoming) + timedelta(hours=12)
+        open_games = [g for g in open_games if _start(g) <= cutoff]
+    open_games.sort(key=lambda g: g.commence_utc)
+    return open_games
+
+
 def fetch_injury_report(timeout: int = 12) -> list[InjuryEntry]:
     """Hämtar aktuell skaderapport för alla 30 NBA-lag från ESPN:s publika API."""
     resp = requests.get(
