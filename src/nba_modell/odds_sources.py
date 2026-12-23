@@ -280,7 +280,7 @@ ODDS_API_IO_MARKET_MAP: dict[str, str] = {
 
 
 def fetch_unibet_se_props(
-    max_events: int = 12,
+    max_events: int = 16,
     timeout: int = 15,
 ) -> tuple[pd.DataFrame, dict]:
     """Hämtar LIVE NBA player props gratis från Unibet Sverige (Kambi public JSON).

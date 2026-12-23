@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import base64
+import ctypes
+import functools
+import gc
 import os
 import secrets
+import threading
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -132,6 +136,25 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
     app = FastAPI(title="NBA Betting-modell", version="0.2.0")
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    # Render-instansen har bara 512 MB: kör max ETT tungt anrop åt gången (skanning, backtest,
+    # projektion, synk) så flera användare/flikar inte stapplar kopior av all data i minnet.
+    heavy_lock = threading.Lock()
+
+    def _serialized(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with heavy_lock:
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    gc.collect()
+                    try:
+                        ctypes.CDLL("libc.so.6").malloc_trim(0)  # ger tillbaka minne till OS (Linux)
+                    except Exception:
+                        pass
+
+        return wrapper
 
     # Enkel cache i minnet så flera användare / 0.1 CPU inte läser SQLite eller överbelastar API:er i onödan
     ttl_cache: dict[str, tuple[float, Any]] = {}
@@ -268,6 +291,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         return result
 
     @app.post("/api/project")
+    @_serialized
     def api_project(req: ProjectRequest) -> dict[str, Any]:
         logs = _get_logs()
         if logs.empty:
@@ -398,7 +422,19 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         return {"rows": rows}
 
     @app.post("/api/scan")
+    @_serialized
     def api_scan(req: ScanRequest) -> dict[str, Any]:
+        scan_key = "scan:" + req.model_dump_json()
+        cached_scan = _cache_get(scan_key, max_age_s=120.0)
+        if cached_scan is not None:
+            return cached_scan
+        for k in [k for k in ttl_cache if k.startswith("scan:")]:
+            ttl_cache.pop(k, None)  # behåll bara senaste skanningen i minnet
+        result = _run_scan(req)
+        _cache_set(scan_key, result)
+        return result
+
+    def _run_scan(req: ScanRequest) -> dict[str, Any]:
         logs = _get_logs()
         if logs.empty:
             raise HTTPException(status_code=400, detail="Ingen NBA-data i databasen.")
@@ -539,7 +575,12 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         }
 
     @app.get("/api/backtest")
+    @_serialized
     def api_backtest(days: int = 15, max_players: int = 40, use_dvp: bool = True) -> dict[str, Any]:
+        bt_key = f"backtest:{days}:{max_players}:{use_dvp}"
+        cached_bt = _cache_get(bt_key, max_age_s=1800.0)
+        if cached_bt is not None:
+            return cached_bt
         logs = _get_logs()
         if logs.empty:
             raise HTTPException(status_code=400, detail="Ingen NBA-data i databasen.")
@@ -552,11 +593,13 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             n_sims=1200,
             pos_map=pos_map,
         )
-        return {
+        result_bt = {
             "n_obs": int(len(detail)),
             "used_dvp": bool(pos_map),
             "metrics": [asdict(m) for m in metrics],
         }
+        _cache_set(bt_key, result_bt)
+        return result_bt
 
     @app.get("/api/bets")
     def get_bets(auto_settle: bool = Query(default=True)) -> dict[str, Any]:
@@ -667,6 +710,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
 
     @app.post("/api/sync")
+    @_serialized
     def api_sync(req: SyncRequest) -> dict[str, Any]:
         try:
             counts = sync_seasons(db_path=db_path, include_previous=req.include_previous)
