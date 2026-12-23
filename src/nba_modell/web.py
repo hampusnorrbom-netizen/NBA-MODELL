@@ -109,7 +109,7 @@ class ScanRequest(BaseModel):
     n_sims: int = 3000
     quality_mode: bool = True
     max_per_player: int = 1
-    max_picks: int = 18
+    max_picks: int = 30
 
 
 class LogBetRequest(BaseModel):
@@ -538,7 +538,16 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             min_minutes_filter=16.0 if req.quality_mode else 0.0,
         )
         if req.quality_mode and req.max_picks > 0:
-            bets = bets[: req.max_picks]
+            # Max 3 spel per match (sorterat bäst först) så listan täcker alla matcher, sedan topp N.
+            per_game: dict[frozenset, int] = {}
+            picked = []
+            for b in bets:
+                gk = frozenset((str(b.team), str(b.opp)))
+                if per_game.get(gk, 0) >= 3:
+                    continue
+                per_game[gk] = per_game.get(gk, 0) + 1
+                picked.append(b)
+            bets = picked[: req.max_picks]
 
         # Skicka även tillbaka råa oddsrader (begränsat) så användaren kan fylla i andra bolag
         preview_quotes = []

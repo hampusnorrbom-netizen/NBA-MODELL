@@ -178,7 +178,7 @@
             <input type="checkbox" id="qualityMode" checked onchange="runScan('unibet')" /> Kvalitetsläge (max 1/spelare)
           </label>
           <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
-            <input type="checkbox" id="hideExtremeEv" checked onchange="renderBets()" /> Dölj extremt (&ge; 20%)
+            <input type="checkbox" id="hideExtremeEv" checked onchange="renderBets()" /> Dölj extremt/osäkra (&ge; 20% eller &#9888;)
           </label>
           <label style="flex-direction:row; align-items:center; gap:6px; padding-bottom:8px;">
             <input type="checkbox" id="scanInjuries" checked onchange="runScan('unibet')" /> Skade-bumps
@@ -393,7 +393,7 @@
       const mf = document.getElementById("marketFilter").value || "";
       const hideExt = document.getElementById("hideExtremeEv").checked;
       const filtered = lastScannedBets.filter(b => {
-        if (hideExt && b.ev_pct_display >= 20) return false;
+        if (hideExt && (b.ev_pct_display >= 20 || b.lineup_warning)) return false;
         if (mf && b.market !== mf) return false;
         if (q && !b.player_name.toLowerCase().includes(q) && !b.team.toLowerCase().includes(q) && !b.opp.toLowerCase().includes(q)) return false;
         return true;

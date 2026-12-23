@@ -446,8 +446,18 @@ def scan_for_value(
                 )
             )
 
-    # Sortera alltid på högst justerat värde % — kasta aldrig bort ett spel bara för att oddset blev bättre!
-    results.sort(key=lambda x: -x.ev_pct)
+    # Jämn rankning (ingen klippa): justerat värde, men ju mer råmodellen avviker från marknaden
+    # utöver 20 % desto mer misstänkt (oftast modellfel/rolländring) -> dras ner kontinuerligt.
+    # Bänkspelare är volatilare och dras ner något. Ett spel hoppar därför aldrig plötsligt i listan.
+    def _rank(b: ValueBet) -> float:
+        penalty = 1.0 * max(0.0, abs(b.raw_ev_pct) - 0.20)
+        if not b.is_starter:
+            penalty += 0.02
+        return b.ev_pct - penalty
+
+    # Kvalitetsnivå först (A+ > A > B > C/varning), sedan jämn rank inom nivån.
+    _tier = {"A+": 0, "A": 1, "B": 2, "C": 3}
+    results.sort(key=lambda x: (_tier.get(x.quality_grade, 3), -_rank(x)))
 
     # Max N bästa spel per spelare (undviker att samma spelare tar 4 rader i tabellen!)
     if max_per_player is not None and max_per_player > 0:
