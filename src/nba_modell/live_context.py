@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -358,6 +358,7 @@ def fetch_completed_player_stats_espn(
 
                     entry = {
                         "event_id": eid,
+                        "commence_utc": str(ev.get("date", "")),
                         "game_date": gdate,
                         "espn_date": f"{d_raw[:4]}-{d_raw[4:6]}-{d_raw[6:8]}",
                         "did_not_play": dnp,
@@ -371,29 +372,74 @@ def fetch_completed_player_stats_espn(
     return by_player
 
 
+def _parse_utc(value: object) -> datetime | None:
+    """Tolkar '2026-12-24T00:00Z' / '2026-12-24T00:00:00Z' / ISO med offset till UTC-datetime."""
+    text = str(value or "").strip()
+    if not text or text.lower() == "nan":
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def pick_game_for_bet(entries: list[dict], placed_at: object, bet_date: date) -> dict | None:
+    """Väljer rätt färdigspelad match för ett spel.
+
+    Regel: första matchen som startar EFTER att spelet loggades (spel läggs före tip-off).
+    Fallback (saknad/ogiltig loggtid, eller spelet loggat efter matchen): match vars ESPN-datum
+    (USA-datum) är exakt spelets datum. Aldrig 'närmaste dag +-1', eftersom det kan ta gårdagens match
+    medan kvällens match inte är färdigspelad än.
+    """
+    placed = _parse_utc(placed_at)
+    if placed is not None:
+        tolerance = timedelta(minutes=5)
+        horizon = timedelta(hours=48)
+        later = []
+        for e in entries:
+            c = _parse_utc(e.get("commence_utc"))
+            if c is not None and placed - tolerance <= c <= placed + horizon:
+                later.append((c, e))
+        if later:
+            later.sort(key=lambda x: x[0])
+            return later[0][1]
+    exact = [e for e in entries if str(e.get("espn_date", ""))[:10] == bet_date.isoformat()]
+    if exact:
+        exact.sort(key=lambda e: str(e.get("commence_utc", "")))
+        return exact[0]
+    return None
+
+
 def auto_settle_pending_bets(
     db_path: str | object | None = None,
     stats_fetcher=None,
+    recheck_settled: bool = False,
 ) -> dict:
-    """Rättar automatiskt alla väntande spel i tracked_bets mot färdigspelade ESPN-boxscores."""
-    from datetime import timedelta
+    """Rättar automatiskt väntande spel mot färdigspelade ESPN-boxscores.
 
+    recheck_settled=True räknar om även redan rättade spel med samma (korrekta) matchregel,
+    rättar de som blev fel och sätter tillbaka spel till väntande om deras match inte är färdigspelad.
+    """
     from .config import DB_PATH, MARKET_COMPONENTS
-    from .db import load_tracked_bets, settle_bet, void_bet
+    from .db import load_tracked_bets, reset_bet, settle_bet, void_bet
 
+    empty = {"checked": 0, "settled": 0, "voided": 0, "still_pending": 0, "corrected": 0, "reset": 0, "details": []}
     target_db = db_path or DB_PATH
     df = load_tracked_bets(db_path=target_db)
     if df.empty:
-        return {"checked": 0, "settled": 0, "voided": 0, "still_pending": 0, "details": []}
+        return empty
 
-    pending = df[df["result"] == "pending"]
-    if pending.empty:
-        return {"checked": 0, "settled": 0, "voided": 0, "still_pending": 0, "details": []}
+    todo = df if recheck_settled else df[df["result"] == "pending"]
+    if todo.empty:
+        return empty
 
-    # Samla datumfönster (-1, 0, +1 dag) runt varje väntande spels datum (täcker US/SV tidszoner)
+    # Datumfönster (-1, 0, +1 dag) runt varje spels datum (täcker US/SV tidszoner)
     date_candidates: set[str] = set()
     today_dt = date.today()
-    for g_str in pending["game_date"].dropna().unique():
+    for g_str in todo["game_date"].dropna().unique():
         try:
             gd = date.fromisoformat(str(g_str)[:10])
         except ValueError:
@@ -406,17 +452,17 @@ def auto_settle_pending_bets(
     fetcher = stats_fetcher or fetch_completed_player_stats_espn
     stats_by_player = fetcher(sorted(date_candidates))
 
-    settled_cnt = 0
-    voided_cnt = 0
+    settled_cnt = voided_cnt = corrected_cnt = reset_cnt = 0
+    newly_settled_from_pending = 0
     details: list[dict] = []
 
-    for _, row in pending.iterrows():
+    for _, row in todo.iterrows():
         bet_id = int(row["id"])
+        was_result = str(row["result"])
         p_norm = normalize_player_name(str(row["player_name"]))
         market = str(row["market"]).upper()
-        bet_date_str = str(row["game_date"])[:10]
         try:
-            bet_dt = date.fromisoformat(bet_date_str)
+            bet_dt = date.fromisoformat(str(row["game_date"])[:10])
         except ValueError:
             continue
 
@@ -424,37 +470,40 @@ def auto_settle_pending_bets(
         if not entries:
             continue
 
-        # Välj närmaste färdigspelade match inom [-1, +1] dygn från spelets datum
-        matched = []
-        for e in entries:
-            for d_field in (e.get("espn_date", ""), e.get("game_date", "")):
-                if not d_field:
-                    continue
-                try:
-                    ed = date.fromisoformat(str(d_field)[:10])
-                except ValueError:
-                    continue
-                diff = abs((ed - bet_dt).days)
-                if diff <= 1:
-                    matched.append((diff, e))
-                    break
-        if not matched:
+        game_stat = pick_game_for_bet(entries, row.get("placed_at"), bet_dt)
+        if game_stat is None:
+            # Spelarens rätta match är inte färdigspelad. Var spelet rättat mot en annan match: återställ.
+            if was_result != "pending":
+                reset_bet(bet_id, db_path=target_db)
+                reset_cnt += 1
+                details.append({"id": bet_id, "player": str(row["player_name"]), "result": "reset", "was": was_result})
             continue
-        matched.sort(key=lambda x: x[0])
-        game_stat = matched[0][1]
 
         if game_stat["did_not_play"] or game_stat["min"] <= 0:
-            void_bet(bet_id, db_path=target_db)
-            voided_cnt += 1
-            details.append({"id": bet_id, "player": str(row["player_name"]), "result": "void", "stat": None})
+            if was_result != "void":
+                void_bet(bet_id, db_path=target_db)
+                voided_cnt += 1
+                if was_result == "pending":
+                    newly_settled_from_pending += 1
+                else:
+                    corrected_cnt += 1
+                details.append({"id": bet_id, "player": str(row["player_name"]), "result": "void", "was": was_result})
             continue
 
         comps = MARKET_COMPONENTS.get(market, ())
         if not comps:
             continue
         actual_val = sum(float(game_stat[c.lower()]) for c in comps)
+        if was_result != "pending":
+            old_actual = row.get("actual_stat")
+            if pd.notna(old_actual) and abs(float(old_actual) - actual_val) < 1e-9:
+                continue  # redan korrekt
         updated = settle_bet(bet_id, actual_stat=actual_val, db_path=target_db)
-        settled_cnt += 1
+        if was_result == "pending":
+            settled_cnt += 1
+            newly_settled_from_pending += 1
+        else:
+            corrected_cnt += 1
         details.append(
             {
                 "id": bet_id,
@@ -462,15 +511,19 @@ def auto_settle_pending_bets(
                 "market": market,
                 "actual": actual_val,
                 "result": updated["result"],
+                "was": was_result,
                 "profit": updated["profit"],
             }
         )
 
+    still_pending = int((df["result"] == "pending").sum()) + reset_cnt - newly_settled_from_pending
     return {
-        "checked": int(len(pending)),
+        "checked": int(len(todo)),
         "settled": settled_cnt,
         "voided": voided_cnt,
-        "still_pending": int(len(pending) - settled_cnt - voided_cnt),
+        "corrected": corrected_cnt,
+        "reset": reset_cnt,
+        "still_pending": still_pending,
         "details": details,
     }
 

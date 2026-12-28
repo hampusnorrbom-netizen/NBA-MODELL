@@ -264,6 +264,20 @@ def void_bet(bet_id: int, db_path: Path | str = DB_PATH) -> dict:
         return dict(conn.execute("SELECT * FROM tracked_bets WHERE id = ?", (bet_id,)).fetchone())
 
 
+def reset_bet(bet_id: int, db_path: Path | str = DB_PATH) -> dict:
+    """Sätter ett spel tillbaka till väntande (t.ex. om det rättats mot fel match)."""
+    with connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM tracked_bets WHERE id = ?", (bet_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"Hittade inget spel med id={bet_id}")
+        conn.execute(
+            "UPDATE tracked_bets SET actual_stat = NULL, result = 'pending', profit = NULL WHERE id = ?",
+            (bet_id,),
+        )
+        conn.commit()
+        return dict(conn.execute("SELECT * FROM tracked_bets WHERE id = ?", (bet_id,)).fetchone())
+
+
 def upsert_player_profiles(df: pd.DataFrame, db_path: Path | str = DB_PATH) -> int:
     if df.empty:
         return 0

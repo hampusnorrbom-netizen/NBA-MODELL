@@ -669,8 +669,8 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         }
 
     @app.post("/api/bets/auto-settle")
-    def api_auto_settle() -> dict[str, Any]:
-        result = auto_settle_pending_bets(db_path=db_path)
+    def api_auto_settle(recheck: bool = Query(default=False)) -> dict[str, Any]:
+        result = auto_settle_pending_bets(db_path=db_path, recheck_settled=recheck)
         _cache_set("auto_settle_run", True)
         return result
 
