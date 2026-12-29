@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import pandas as pd
@@ -15,6 +16,8 @@ from .config import (
     DEFAULT_SIMULATIONS,
     SHARP_REFERENCE_BOOKS,
     SUPPORTED_BOOKMAKERS,
+    MARKET_COMPONENTS,
+    MARKET_LABELS_SV,
     normalize_bookmaker,
     normalize_player_name,
 )
@@ -60,6 +63,7 @@ class ValueBet:
     is_starter: int = 0
     quality_grade: str = "B"
     reasons: str = ""
+    explanation: str = ""
     lineup_warning: bool = False
     model_weight: float = 0.55
 
@@ -134,6 +138,92 @@ def fractional_kelly(
 
 def _format_book_label(book_key: str) -> str:
     return SUPPORTED_BOOKMAKERS.get(book_key, book_key.title())
+
+
+def _explain_note(note: str) -> str | None:
+    """Översätter en kort modelltagg till en förståelig svensk mening (None = hoppa över)."""
+    n = note.strip()
+    m = re.search(r"([+-]?\d+(?:\.\d+)?)", n)
+    num = float(m.group(1)) if m else 0.0
+    if n in ("Start", "Bänk"):
+        return None
+    if n.startswith("Implied"):
+        return f"Laget väntas göra ca {abs(num):.0f} poäng enligt matchens totalodds"
+    if n.startswith("Blowout"):
+        return "Matchen väntas bli ojämn, så risk att spelaren får mindre speltid i slutet"
+    if n.startswith("3-på-4"):
+        return "Tredje matchen på fyra dagar, tröttare ben"
+    if n.startswith("B2B"):
+        return "Back-to-back, spelade igår, tröttare ben"
+    if n.startswith("Vila"):
+        return f"Välvilad ({abs(num):.0f} dagars vila)"
+    if n.startswith("USG"):
+        return "Spelar mer av lagets anfall på sistone" if num >= 0 else "Spelar mindre av lagets anfall på sistone"
+    if n.startswith("H2H"):
+        return "Har historiskt gått bra mot det här laget" if num >= 0 else "Har historiskt gått sämre mot det här laget"
+    if n.startswith("Pace"):
+        return "Snabbt matchtempo ger fler chanser" if num >= 0 else "Långsamt matchtempo ger färre chanser"
+    if n.startswith("DvP"):
+        return "Motståndaren släpper till mycket mot hans position" if num >= 0 else "Motståndaren är stark mot hans position"
+    if n.startswith("Skade-bump"):
+        return "Extra minuter eftersom lagkamrater saknas"
+    if "Själv GTD" in n:
+        return "OBS: spelaren själv är GTD (osäker att spela)"
+    if n.startswith("GTD:"):
+        return f"OBS: lagkamrat osäker ({n[4:].strip()})"
+    if n.startswith("Motst. DefRtg"):
+        return "Motståndarens försvar är försvagat av en frånvaro"
+    return n
+
+
+def explain_bet(
+    *,
+    proj,
+    summary: dict,
+    market: str,
+    side: str,
+    line: float,
+    best_odds: float,
+    win_p: float,
+    push_p: float,
+    implied: float,
+    market_p: float | None,
+    ev: float,
+    raw_ev: float,
+    lineup_warning: bool,
+) -> str:
+    """Bygger en läsbar förklaring till varför spelet är värde."""
+    label = MARKET_LABELS_SV.get(market, market)
+    side_sv = "ÖVER" if side.lower() == "over" else "UNDER"
+    mean = float(proj.means[market])
+    parts: list[str] = []
+    diff = mean - float(line)
+    parts.append(
+        f"Modellen räknar med {mean:.1f} {label.lower()} mot linjen {line:g} "
+        f"({abs(diff):.1f} {'över' if diff >= 0 else 'under'} linjen), därför {side_sv}."
+    )
+    l5_keys = {"PTS": "pts_l5", "REB": "reb_l5", "AST": "ast_l5"}
+    try:
+        comps = MARKET_COMPONENTS.get(market, (market,))
+        l5 = sum(float(summary[l5_keys[c]]) for c in comps)
+        parts.append(f"Snitt senaste 5 matcherna: {l5:.1f}.")
+    except Exception:
+        pass
+    role = "startar" if proj.is_starter else "kommer från bänken"
+    parts.append(f"Spelaren {role} och väntas spela ca {proj.min_proj:.0f} minuter.")
+    non_push = max(1e-9, 1.0 - push_p)
+    eff = win_p / non_push
+    prob_txt = f"Sannolikhet för {side_sv}: {eff * 100:.0f} % enligt modellen (blandad med marknaden)"
+    if market_p is not None:
+        prob_txt += f", Unibets egen bedömning ca {market_p * 100:.0f} %"
+    prob_txt += f". Oddset {best_odds:.2f} kräver bara {implied * 100:.0f} % för att gå runt, vilket ger ca {ev * 100:+.1f} % värde."
+    parts.append(prob_txt)
+    reasons = [r for r in (_explain_note(x) for x in proj.factor_notes) if r]
+    if reasons:
+        parts.append("Faktorer: " + "; ".join(reasons) + ".")
+    if lineup_warning or abs(raw_ev) >= 0.25:
+        parts.append("Varning: modellen avviker mycket från marknaden. Dubbelkolla startfemma och sena skador innan du spelar.")
+    return " ".join(parts)
 
 
 def _compute_confidence_weight(summary: dict, has_two_sided_market: bool) -> float:
@@ -410,6 +500,21 @@ def scan_for_value(
             unit_value = bankroll * 0.01  # 1u = 1% av bankrullen
             grade = _quality_grade(ev, proj.is_starter, proj.games_played, proj.min_std, lineup_warning)
             reasons = " • ".join(proj.factor_notes)
+            explanation = explain_bet(
+                proj=proj,
+                summary=summary,
+                market=market,
+                side=side,
+                line=float(line),
+                best_odds=best_odds,
+                win_p=win_p,
+                push_p=p_push,
+                implied=imp,
+                market_p=ref_market_p,
+                ev=ev,
+                raw_ev=raw_ev,
+                lineup_warning=lineup_warning,
+            )
 
             results.append(
                 ValueBet(
@@ -441,6 +546,7 @@ def scan_for_value(
                     is_starter=proj.is_starter,
                     quality_grade=grade,
                     reasons=reasons,
+                    explanation=explanation,
                     lineup_warning=lineup_warning,
                     model_weight=round(w_mod, 2),
                 )

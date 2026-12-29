@@ -436,7 +436,7 @@
           <td><span class="pill ${gradeCls}">${grade}</span></td>
           <td>
             <strong>${b.player_name}</strong> ${roleBadge}${diffBadge}
-            <div style="font-size:11px;color:var(--muted);margin-top:2px;">${b.reasons || ""}</div>
+            <details style="margin-top:3px;"><summary style="cursor:pointer;font-size:12px;color:var(--accent, #4aa3ff);">Varför är det värde?</summary><div style="font-size:12px;line-height:1.45;margin-top:4px;max-width:520px;white-space:normal;">${b.explanation || ""}</div></details><div style="font-size:11px;color:var(--muted);margin-top:2px;">${b.reasons || ""}</div>
           </td>
           <td>${b.team}/${b.opp}</td>
           <td>${b.market}</td>
