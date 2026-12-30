@@ -302,6 +302,7 @@
   <script>
     let allInjuries = [];
     let allPlayers = [];
+    let renderedBets = [];
     let lastScannedBets = [];
     let prevBetMap = {};
 
@@ -410,7 +411,8 @@
         tbody.innerHTML = `<tr><td colspan="12" class="note">Inga spel klarar kvalitetskraven just nu (prova sänka Min värde % något).</td></tr>`;
         return;
       }
-      tbody.innerHTML = filtered.map(b => {
+      renderedBets = filtered;
+      tbody.innerHTML = filtered.map((b, idx) => {
         const u = formatUnits(b);
         const grade = b.quality_grade || "B";
         const gradeCls = grade.startsWith("A") ? "ev" : (grade === "C" ? "warn" : "info");
@@ -447,7 +449,7 @@
           <td class="num">${b.model_prob_pct.toFixed(1)}%</td>
           <td class="num">${evBadge}${rawNote}</td>
           <td class="num"><strong style="color:${uColor}">${u.toFixed(1)}u</strong> <span style="color:var(--muted);font-size:11px">(${b.suggested_stake.toFixed(0)} kr)</span></td>
-          <td><button class="sm green" onclick='quickLogBet(${JSON.stringify(b)})'>Logga</button></td>
+          <td><button class="sm green" onclick="quickLogBet(renderedBets[${idx}], this)">Logga</button></td>
         </tr>`;
       }).join("");
     }
@@ -493,17 +495,32 @@
       }
     }
 
-    async function quickLogBet(b) {
-      const res = await fetch("/api/bets", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          player_name: b.player_name, market: b.market, side: b.side.toLowerCase(),
-          line: b.line, bookmaker: b.best_book, odds: b.best_odds,
-          stake: b.suggested_stake || 100, model_prob: b.model_prob,
-        }),
-      });
-      if (res.ok) toast(`Loggade ${b.player_name} ${b.market} ${b.side} ${b.line} @ ${b.best_odds} (${b.best_book})`);
+    async function quickLogBet(b, btn) {
+      if (!b) { toast("Kunde inte logga: ladda om sidan och försök igen."); return; }
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch("/api/bets", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            player_name: b.player_name, market: b.market, side: b.side.toLowerCase(),
+            line: b.line, bookmaker: b.best_book, odds: b.best_odds,
+            stake: b.suggested_stake || 100, model_prob: b.model_prob,
+          }),
+        });
+        if (res.ok) {
+          toast(`Loggade ${b.player_name} ${b.market} ${b.side} ${b.line} @ ${b.best_odds} (${b.best_book})`);
+          if (btn) { btn.textContent = "Loggad"; }
+        } else {
+          let msg = "";
+          try { msg = (await res.json()).detail || ""; } catch (e) {}
+          toast("Kunde inte logga spelet" + (msg ? ": " + (typeof msg === "string" ? msg : JSON.stringify(msg)) : ""));
+          if (btn) btn.disabled = false;
+        }
+      } catch (e) {
+        toast("Kunde inte logga spelet: " + e.message);
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function runProjection() {
