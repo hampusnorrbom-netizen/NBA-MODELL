@@ -48,6 +48,7 @@ from .db import (
     save_odds_snapshots,
     settle_bet,
 )
+from .lineups import canonicalize_lineups, fetch_rotowire_lineups
 from .ev import devig_multiplicative, expected_value, fair_odds_from_probs, fractional_kelly, implied_probability, scan_for_value
 from .features import compute_defense_vs_position, compute_team_context, estimate_league_rate_correlation
 from .live_context import (
@@ -519,6 +520,31 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             except Exception:
                 meta["injuries_loaded"] = 0
 
+        lineups = None
+        try:
+            lineups = _cache_get("rotowire_lineups", max_age_s=300.0)
+            if lineups is None:
+                lineups = fetch_rotowire_lineups()
+                _cache_set("rotowire_lineups", lineups)
+            lineups = canonicalize_lineups(lineups, logs["player_name"].dropna().unique())
+            meta["lineups_loaded"] = len(lineups)
+            meta["lineups_confirmed"] = sum(1 for lu in lineups.values() if lu.confirmed)
+            # Lägg in Rotowires Out/Ques i skadelistorna (utöver ESPN), utan dubbletter
+            out_by_team = {k: list(v) for k, v in (out_by_team or {}).items()}
+            dtd_by_team = {k: list(v) for k, v in (dtd_by_team or {}).items()}
+            for team, lu in (lineups.items() if req.with_injuries else []):
+                have_out = {normalize_player_name(n) for n in out_by_team.get(team, [])}
+                for n in lu.out:
+                    if normalize_player_name(n) not in have_out:
+                        out_by_team.setdefault(team, []).append(n)
+                have_dtd = {normalize_player_name(n) for n in dtd_by_team.get(team, [])}
+                for n, _st in lu.questionable:
+                    if normalize_player_name(n) not in have_dtd and normalize_player_name(n) not in have_out:
+                        dtd_by_team.setdefault(team, []).append(n)
+        except Exception:
+            lineups = None
+            meta["lineups_loaded"] = 0
+
         bets, warnings = scan_for_value(
             game_logs=logs,
             odds_df=odds_df,
@@ -536,6 +562,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
             max_per_player=req.max_per_player if req.quality_mode else None,
             min_games_filter=6 if req.quality_mode else 0,
             min_minutes_filter=16.0 if req.quality_mode else 0.0,
+            lineups=lineups,
         )
         if req.quality_mode and req.max_picks > 0:
             # Max 3 spel per match (sorterat bäst först) så listan täcker alla matcher, sedan topp N.

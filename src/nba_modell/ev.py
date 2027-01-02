@@ -64,6 +64,7 @@ class ValueBet:
     quality_grade: str = "B"
     reasons: str = ""
     explanation: str = ""
+    lineup_status: str = ""
     lineup_warning: bool = False
     model_weight: float = 0.55
 
@@ -191,6 +192,7 @@ def explain_bet(
     ev: float,
     raw_ev: float,
     lineup_warning: bool,
+    lineup_status: str = "",
 ) -> str:
     """Bygger en läsbar förklaring till varför spelet är värde."""
     label = MARKET_LABELS_SV.get(market, market)
@@ -211,6 +213,8 @@ def explain_bet(
         pass
     role = "startar" if proj.is_starter else "kommer från bänken"
     parts.append(f"Spelaren {role} och väntas spela ca {proj.min_proj:.0f} minuter.")
+    if lineup_status:
+        parts.append(f"Lineup (Rotowire): {lineup_status}.")
     non_push = max(1e-9, 1.0 - push_p)
     eff = win_p / non_push
     prob_txt = f"Sannolikhet för {side_sv}: {eff * 100:.0f} % enligt modellen (blandad med marknaden)"
@@ -286,6 +290,7 @@ def scan_for_value(
     max_per_player: int | None = None,
     min_games_filter: int = 0,
     min_minutes_filter: float = 0.0,
+    lineups: dict | None = None,
 ) -> tuple[list[ValueBet], list[str]]:
     """Skannar odds mot modellens simuleringar med starters, Vegas total/spread, DvP, skador & valfri marknadskrympning."""
     if odds_df.empty:
@@ -297,6 +302,22 @@ def scan_for_value(
     league_corr = estimate_league_rate_correlation(logs, as_of_date=gdate)
     dvp_ctx = compute_defense_vs_position(logs, pos_map=pos_map, as_of_date=gdate) if pos_map else None
     starter_ids = detect_projected_starters(logs, as_of_date=gdate)
+    lineup_out_norm: dict[str, set[str]] = {}
+    bench_ids: set[int] = set()
+    if lineups:
+        # Rotowires startfemmor går före minutbaserad gissning, per lag (kräver att vi hittar minst 4 av 5)
+        id_by_norm = {
+            normalize_player_name(str(n)): int(pid)
+            for n, pid in logs.drop_duplicates("player_name")[["player_name", "player_id"]].itertuples(index=False)
+        }
+        team_by_id = logs.sort_values("game_date").groupby("player_id")["team_abbr"].last()
+        for team, lu in lineups.items():
+            found = [id_by_norm[normalize_player_name(n)] for n in lu.starters if normalize_player_name(n) in id_by_norm]
+            if len(found) >= 4:
+                starter_ids = {pid for pid in starter_ids if team_by_id.get(pid) != team}
+                starter_ids.update(found)
+                bench_ids.update(int(pid) for pid, t in team_by_id.items() if t == team and int(pid) not in found)
+            lineup_out_norm[team] = {normalize_player_name(n) for n in lu.out}
 
     # Förberäkna normaliserat spelarnamn och grupperade spelarloggar EN gång (10x snabbare i molnet!)
     unique_names = logs["player_name"].dropna().unique()
@@ -352,7 +373,7 @@ def scan_for_value(
             proj = None
             summary = None
             if player_df is not None:
-                summary = build_player_history_summary(player_df, game_date=gdate, starter_ids=starter_ids)
+                summary = build_player_history_summary(player_df, game_date=gdate, starter_ids=starter_ids, bench_ids=bench_ids or None)
                 if summary is not None:
                     inj_adj = None
                     p_team = latest_team_norm.get(p_key, "")
@@ -449,6 +470,20 @@ def scan_for_value(
         p_under_raw = proj.prob_under(market, float(line))
         p_push = proj.prob_push(market, float(line))
 
+        lineup_status = ""
+        if lineups:
+            _lu = lineups.get(proj.team_abbr)
+            if _lu is not None:
+                _pn = normalize_player_name(proj.player_name)
+                if _pn in lineup_out_norm.get(proj.team_abbr, set()):
+                    continue  # Rotowire: spelaren är Out, inget spel
+                _starts = any(normalize_player_name(n) == _pn for n in _lu.starters)
+                _kind = "bekräftad" if _lu.confirmed else "väntad"
+                lineup_status = f"{'Startar' if _starts else 'Bänk'} ({_kind} lineup)"
+                _q = _lu.starter_status.get(_pn) or next((st for n, st in _lu.questionable if normalize_player_name(n) == _pn), "")
+                if _q:
+                    lineup_status += f", osäker: {_q}"
+
         for side, col, raw_win_p in (("over", "over_odds", p_over_raw), ("under", "under_odds", p_under_raw)):
             valid = playable[playable[col].notna() & (pd.to_numeric(playable[col], errors="coerce") > 1.0)].copy()
             if valid.empty:
@@ -514,6 +549,7 @@ def scan_for_value(
                 ev=ev,
                 raw_ev=raw_ev,
                 lineup_warning=lineup_warning,
+                lineup_status=lineup_status,
             )
 
             results.append(
@@ -547,6 +583,7 @@ def scan_for_value(
                     quality_grade=grade,
                     reasons=reasons,
                     explanation=explanation,
+                    lineup_status=lineup_status,
                     lineup_warning=lineup_warning,
                     model_weight=round(w_mod, 2),
                 )

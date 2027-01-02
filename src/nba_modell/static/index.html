@@ -420,7 +420,9 @@
           ? `<span class="pill warn" title="Stor avvikelse mot marknaden — dubbelkolla startfemma och sena skador!">⚠ +${b.ev_pct_display.toFixed(1)}%</span>`
           : `<span class="pill ev">+${b.ev_pct_display.toFixed(1)}%</span>`;
         const rawNote = typeof b.raw_ev_pct_display === "number" ? `<div style="font-size:10px;color:var(--muted)">rå ${b.raw_ev_pct_display >= 0 ? "+" : ""}${b.raw_ev_pct_display.toFixed(1)}%</div>` : "";
-        const roleBadge = b.is_starter ? `<span class="pill info" style="font-size:10px;padding:1px 5px">START</span>` : `<span class="pill" style="font-size:10px;padding:1px 5px">BÄNK</span>`;
+        const confirmedLu = (b.lineup_status || "").includes("bekräftad");
+        const luTitle = b.lineup_status ? ` title="Rotowire: ${b.lineup_status}"` : "";
+        const roleBadge = (b.is_starter ? `<span class="pill info" style="font-size:10px;padding:1px 5px"${luTitle}>START${confirmedLu ? " ✔" : ""}</span>` : `<span class="pill" style="font-size:10px;padding:1px 5px"${luTitle}>BÄNK${confirmedLu ? " ✔" : ""}</span>`) + ((b.lineup_status || "").includes("osäker") ? ` <span class="pill warn" style="font-size:10px;padding:1px 5px" title="${b.lineup_status}">OSÄKER</span>` : "");
         const bKey = `${b.player_name}|${b.market}|${b.side}`;
         const prev = prevBetMap[bKey];
         let diffBadge = "";
@@ -495,6 +497,7 @@
           (d.meta.quality_mode === false ? "⚠ KVALITETSLÄGE AV: råa värden, insatserna är för höga. Slå på kvalitetsläget. • " : "Kvalitetsläge PÅ • ") +
           `Senast skannad: ${fmt(nowT)} (nästa auto ${fmt(nextT)}) • Endast pre-match Unibet SE • ${d.quotes_count} rader` +
           (d.meta.injuries_loaded ? ` • ${d.meta.injuries_loaded} Out / ${d.meta.dtd_loaded || 0} GTD` : "") +
+          (d.meta.lineups_loaded ? ` • Lineups: ${d.meta.lineups_confirmed || 0}/${d.meta.lineups_loaded} lag bekräftade` : " • Lineups: ej hämtade (gissar startfemma)") +
           (d.meta.cached ? " • (cachad)" : "");
         renderBets();
       } catch (e) {

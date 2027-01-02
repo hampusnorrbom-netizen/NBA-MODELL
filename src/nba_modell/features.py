@@ -214,6 +214,7 @@ def build_player_history_summary(
     player_history: pd.DataFrame,
     game_date: pd.Timestamp,
     starter_ids: set[int] | None = None,
+    bench_ids: set[int] | None = None,
 ) -> dict | None:
     """Sammanfattar en spelares historik strikt före game_date (prioriterar nuvarande säsong/lag)."""
     hist_all = player_history[player_history["game_date"] < pd.Timestamp(game_date)].sort_values("game_date")
@@ -323,7 +324,10 @@ def build_player_history_summary(
     is_3_in_4 = 1 if games_last_4d >= 2 else 0
 
     pid = int(hist["player_id"].iloc[-1])
-    is_starter = 1 if (starter_ids is not None and pid in starter_ids) else (1 if proj_min_base >= 26.0 else 0)
+    if bench_ids is not None and pid in bench_ids:
+        is_starter = 0  # bekräftat/väntat på bänken enligt lineup
+    else:
+        is_starter = 1 if (starter_ids is not None and pid in starter_ids) else (1 if proj_min_base >= 26.0 else 0)
 
     return {
         "player_id": pid,
