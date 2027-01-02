@@ -454,8 +454,16 @@
       }).join("");
     }
 
+    let scanSeq = 0;
+    let scanAbort = null;
     async function runScan(source) {
       const btn = document.getElementById("btnUnibetScan");
+      // Ny skanning ersätter alltid en pågående: annars kan ett gammalt svar (t.ex. med kvalitetsläge av)
+      // komma sist och skriva över den nya listan.
+      const mySeq = ++scanSeq;
+      if (scanAbort) { try { scanAbort.abort(); } catch (e) {} }
+      scanAbort = new AbortController();
+      const myAbort = scanAbort;
       btn.disabled = true; btn.textContent = "Skannar...";
       document.getElementById("scanMeta").textContent = "Analyserar Unibet SE med starters, skador, DvP, Vegas O/U & spread (blowout-risk)...";
       const body = {
@@ -467,8 +475,9 @@
         min_ev_pct: (parseFloat(document.getElementById("scanMinEv").value) || 5.0) / 100.0,
       };
       try {
-        const res = await fetch("/api/scan", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+        const res = await fetch("/api/scan", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), signal: myAbort.signal });
         const d = await res.json();
+        if (mySeq !== scanSeq) return;  // inaktuellt svar, en nyare skanning pågår
         if (!res.ok) throw new Error(d.detail || "Skanningsfel");
         const newBets = d.bets || [];
         const newMap = {};
@@ -483,15 +492,18 @@
         const fmt = dt => dt.toLocaleTimeString("sv-SE", {hour:"2-digit", minute:"2-digit"});
         document.getElementById("kpiRows").textContent = d.quotes_count;
         document.getElementById("scanMeta").textContent =
+          (d.meta.quality_mode === false ? "⚠ KVALITETSLÄGE AV: råa värden, insatserna är för höga. Slå på kvalitetsläget. • " : "Kvalitetsläge PÅ • ") +
           `Senast skannad: ${fmt(nowT)} (nästa auto ${fmt(nextT)}) • Endast pre-match Unibet SE • ${d.quotes_count} rader` +
           (d.meta.injuries_loaded ? ` • ${d.meta.injuries_loaded} Out / ${d.meta.dtd_loaded || 0} GTD` : "") +
           (d.meta.cached ? " • (cachad)" : "");
         renderBets();
       } catch (e) {
+        if (e && e.name === "AbortError") return;  // ersatt av en nyare skanning
+        if (mySeq !== scanSeq) return;
         document.getElementById("scanMeta").textContent = "Fel: " + e.message;
         toast("Fel: " + e.message);
       } finally {
-        btn.disabled = false; btn.textContent = "Uppdatera nu";
+        if (mySeq === scanSeq) { btn.disabled = false; btn.textContent = "Uppdatera nu"; }
       }
     }
 

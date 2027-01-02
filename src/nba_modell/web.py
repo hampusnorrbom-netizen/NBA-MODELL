@@ -442,7 +442,7 @@ def create_app(db_path: Path | str = DB_PATH) -> FastAPI:
         pos_map = _get_pos_map()
         gdate = datetime.now().strftime("%Y-%m-%d")
 
-        meta: dict[str, Any] = {"source": req.source}
+        meta: dict[str, Any] = {"source": req.source, "quality_mode": bool(req.quality_mode)}
         if req.source == "unibet":
             cached_u = _cache_get("unibet_se_props", max_age_s=120.0)
             if cached_u is not None:
